@@ -59,9 +59,12 @@ flowchart TD
 
 ## Prerequisites
 
-- A Linux machine (Ubuntu / Debian / Raspberry Pi OS / Arch / Proxmox LXC) connected to the KKU dorm network
-- `python3` (3.8+) and `git`
+- **Any OS:** Windows, macOS, or Linux (Ubuntu / Debian / Raspberry Pi OS / Arch / Proxmox LXC) connected to the KKU dorm network
+- **Python 3.8+** (`python` on Windows, `python3` on Linux/macOS)
+- `git` (or download the repo as a ZIP from GitHub)
 - Your KKU student ID and KKU Net password
+
+> **Tip:** To keep your whole room's Wi-Fi online 24/7, run it on an always-on device (Raspberry Pi / Mini PC / VM). If you run it on a personal Windows/macOS laptop, it keeps that laptop logged in automatically whenever it is awake.
 
 ---
 
@@ -96,10 +99,16 @@ You can check your dorm's actual gateway and `nacXX` hostname like this:
 
 Copy `.env.example` to `.env` and edit it:
 
-```bash
-cp .env.example .env
-nano .env
-```
+- **Linux / macOS:**
+  ```bash
+  cp .env.example .env
+  nano .env
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  Copy-Item .env.example .env
+  notepad .env
+  ```
 
 Update the values with your credentials and dorm settings:
 
@@ -119,7 +128,11 @@ KKU_CENTRAL_URL=https://login.kku.ac.th
 Run the script directly to verify everything works:
 
 ```bash
+# Linux / macOS
 python3 kku_autologin.py
+
+# Windows (PowerShell / CMD)
+python kku_autologin.py
 ```
 
 Expected startup output:
@@ -133,7 +146,11 @@ If your connection is currently unauthenticated, it will automatically log in wi
 ```
 Press `Ctrl + C` to stop the manual test, then continue to Step 5 to run it 24/7 in the background.
 
-### Step 5: Run 24/7 in the background with `systemd` (Recommended)
+### Step 5: Run automatically in the background
+
+Choose the method for your operating system:
+
+#### Option A: Linux (`systemd` — Recommended for 24/7)
 
 This ensures the script starts automatically on boot and restarts if it ever exits:
 
@@ -156,6 +173,24 @@ This ensures the script starts automatically on boot and restarts if it ever exi
    sudo systemctl status kku-autologin
    ```
    You should see `Active: active (running)`.
+
+#### Option B: Windows (Task Scheduler)
+
+1. Open **Task Scheduler** (search `Task Scheduler` in Start Menu) -> click **Create Task...**
+2. **General** tab: Name it `KKU Auto-Login`, select **Run whether user is logged on or not** (or **Run only when user is logged on**).
+3. **Triggers** tab: Click **New...** -> Begin the task **At startup** (or **At log on**).
+4. **Actions** tab: Click **New...** -> Action: **Start a program**:
+   - **Program/script:** `pythonw.exe` (runs silently without a black console window; or use `python.exe` if you want to see logs)
+   - **Add arguments:** `kku_autologin.py`
+   - **Start in:** `C:\path\to\kku-dorm-autologin` (the folder containing `kku_autologin.py` and `.env`)
+5. **Settings** tab: Uncheck *Stop the task if it runs longer than 3 days* -> click **OK**.
+
+#### Option C: macOS (`launchd`)
+
+Create `~/Library/LaunchAgents/com.kku.autologin.plist` pointing `ProgramArguments` to `/usr/bin/python3` and `/path/to/kku-dorm-autologin/kku_autologin.py` with `KeepAlive` set to `true`, then run:
+```bash
+launchctl load ~/Library/LaunchAgents/com.kku.autologin.plist
+```
 
 ### Step 6: (Optional) Install the Cron Watchdog
 

@@ -59,9 +59,12 @@ flowchart TD
 
 ## สิ่งที่ต้องเตรียมก่อนเริ่ม
 
-- เครื่อง Linux (Ubuntu / Debian / Raspberry Pi OS / Arch / Proxmox LXC) ที่ต่อสาย LAN หรือ Wi-Fi ของหอพัก
-- มี `python3` (เวอร์ชัน 3.8 ขึ้นไป) และ `git`
+- **ใช้ได้ทุกระบบ:** Windows, macOS หรือ Linux (Ubuntu / Debian / Raspberry Pi OS / Arch / Proxmox LXC) ที่ต่อเน็ตหอพัก มข.
+- **Python 3.8+** (`python` บน Windows, `python3` บน Linux/macOS)
+- `git` (หรือกด Download ZIP จากหน้า GitHub ได้เลย)
 - รหัสนักศึกษา และรหัสผ่าน KKU Net ของตัวเอง
+
+> **ทริค:** ถ้าอยากให้เน็ต Wi-Fi ทั้งห้องใช้ได้ 24 ชม. แนะนำให้รันบนเครื่องที่เปิดตลอด (เช่น Raspberry Pi / Mini PC / VM) แต่ถ้ารันบนโน้ตบุ๊ก Windows/macOS ส่วนตัว มันก็จะคอยต่อเน็ตให้เครื่องนั้นอัตโนมัติตลอดเวลาที่เปิดใช้งานอยู่ครับ
 
 ---
 
@@ -98,10 +101,16 @@ cd kku-dorm-autologin
 
 คัดลอกไฟล์ตัวอย่าง `.env.example` มาเป็น `.env` แล้วเปิดแก้ไข:
 
-```bash
-cp .env.example .env
-nano .env
-```
+- **Linux / macOS:**
+  ```bash
+  cp .env.example .env
+  nano .env
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  Copy-Item .env.example .env
+  notepad .env
+  ```
 
 แก้ค่าให้ตรงกับบัญชีและหอพักของคุณ:
 
@@ -121,7 +130,11 @@ KKU_CENTRAL_URL=https://login.kku.ac.th
 ลองรันสคริปต์ดูก่อนว่าทำงานผ่านไหม:
 
 ```bash
+# Linux / macOS
 python3 kku_autologin.py
+
+# Windows (PowerShell / CMD)
+python kku_autologin.py
 ```
 
 ถ้าปกติจะขึ้นข้อความประมาณนี้:
@@ -135,7 +148,11 @@ python3 kku_autologin.py
 ```
 เมื่อทดสอบผ่านแล้ว กด `Ctrl + C` เพื่อหยุดชั่วคราว แล้วไปขั้นที่ 5 เพื่อตั้งให้รันอัตโนมัติในพื้นหลังครับ
 
-### ขั้นที่ 5: ตั้งค่าให้รันอัตโนมัติ 24/7 ด้วย `systemd` (แนะนำ)
+### ขั้นที่ 5: ตั้งค่าให้รันอัตโนมัติในพื้นหลัง
+
+เลือกทำตามระบบปฏิบัติการที่คุณใช้:
+
+#### แบบที่ A: Linux (`systemd` — แนะนำสำหรับรัน 24/7)
 
 ขั้นตอนนี้จะทำให้สคริปต์เปิดทำงานเองอัตโนมัติทุกครั้งที่เปิดเครื่อง/ไฟดับแล้วติดใหม่:
 
@@ -158,6 +175,24 @@ python3 kku_autologin.py
    sudo systemctl status kku-autologin
    ```
    ถ้าขึ้น `Active: active (running)` สีเขียว แปลว่าเรียบร้อยแล้วครับ!
+
+#### แบบที่ B: Windows (Task Scheduler)
+
+1. เปิดโปรแกรม **Task Scheduler** (ค้นหาจาก Start Menu) -> กด **Create Task...**
+2. แท็บ **General**: ตั้งชื่อ `KKU Auto-Login` แล้วเลือก **Run whether user is logged on or not** (หรือ **Run only when user is logged on**)
+3. แท็บ **Triggers**: กด **New...** -> เลือก Begin the task เป็น **At startup** (หรือ **At log on**)
+4. แท็บ **Actions**: กด **New...** -> เลือก Action เป็น **Start a program**:
+   - **Program/script:** `pythonw.exe` (รันเงียบๆ ไม่มีหน้าต่างจอดำ หรือใช้ `python.exe` ถ้าอยากเห็น log)
+   - **Add arguments:** `kku_autologin.py`
+   - **Start in:** `C:\path\to\kku-dorm-autologin` (ใส่ path โฟลเดอร์ที่มี `kku_autologin.py` และ `.env`)
+5. แท็บ **Settings**: เอาติ๊กถูกหน้า *Stop the task if it runs longer than 3 days* ออก -> กด **OK**
+
+#### แบบที่ C: macOS (`launchd`)
+
+สร้างไฟล์ `~/Library/LaunchAgents/com.kku.autologin.plist` โดยชี้ `ProgramArguments` ไปที่ `/usr/bin/python3` และ `/path/to/kku-dorm-autologin/kku_autologin.py` พร้อมตั้ง `KeepAlive` เป็น `true` จากนั้นรัน:
+```bash
+launchctl load ~/Library/LaunchAgents/com.kku.autologin.plist
+```
 
 ### ขั้นที่ 6: (ทางเลือก) ติดตั้ง Cron Watchdog สำรอง
 
