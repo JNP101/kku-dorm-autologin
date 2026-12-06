@@ -68,6 +68,19 @@ flowchart TD
 
 ---
 
+## Desktop App (GUI + System Tray)
+
+If you prefer a graphical window instead of editing `.env` and running commands in a terminal, use `kku_autologin_gui.py` (or `KKU-AutoLogin.exe` on Windows):
+
+- **Run from source:**
+  ```bash
+  pip install -r requirements-gui.txt   # optional: adds System Tray icon support
+  python kku_autologin_gui.py
+  ```
+- **Windows `.exe`:** Built automatically via GitHub Actions (`.github/workflows/build-release.yml`) — download `KKU-AutoLogin.exe` from **Actions** / **Releases**, double-click to enter your KKU credentials, and minimize to System Tray or enable **Start with Windows**.
+
+---
+
 ## Step-by-Step Beginner Setup
 
 ### Step 1: Clone the repository

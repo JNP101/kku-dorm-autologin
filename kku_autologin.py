@@ -14,11 +14,21 @@ import os
 import re
 import ssl
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from typing import Callable, Optional
+
+
+CHECK_URLS = (
+    "http://connectivitycheck.gstatic.com/generate_204",
+    "http://cp.cloudflare.com/generate_204",
+)
+
+COOLDOWN_SCHEDULE = (30, 60, 120, 300)
 
 
 def load_dotenv(env_path: Path) -> None:
@@ -36,291 +46,368 @@ def load_dotenv(env_path: Path) -> None:
             os.environ[key] = value
 
 
-load_dotenv(Path(__file__).resolve().parent / ".env")
-
-USERNAME = os.environ.get("KKU_USERNAME", "").strip()
-PASSWORD = os.environ.get("KKU_PASSWORD", "").strip()
-GATEWAY_IP = os.environ.get("KKU_GATEWAY_IP", "10.9.11.2").strip()
-PORTAL_HOST = os.environ.get("KKU_PORTAL_HOST", "nac11.kku.ac.th").strip()
-CENTRAL_URL = os.environ.get("KKU_CENTRAL_URL", "https://login.kku.ac.th").rstrip("/")
-
-if not USERNAME or not PASSWORD:
-    print(
-        "❌ Missing KKU_USERNAME or KKU_PASSWORD.\n"
-        "   Please copy .env.example to .env and fill in your credentials,\n"
-        "   or pass them via environment variables.",
-        file=sys.stderr,
-        flush=True,
-    )
-    sys.exit(1)
-
-ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
-
-GATEWAY_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
-    "Host": PORTAL_HOST,
-}
-
-CHECK_URLS = (
-    "http://connectivitycheck.gstatic.com/generate_204",
-    "http://cp.cloudflare.com/generate_204",
-)
-
-COOLDOWN_SCHEDULE = (30, 60, 120, 300)
+def _create_unverified_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
 
 
-def _probe_online() -> bool:
-    for url in CHECK_URLS:
+class AutologinEngine:
+    """Reusable self-healing captive-portal login engine for CLI and GUI."""
+
+    def __init__(
+        self,
+        username: str,
+        password: str,
+        gateway_ip: str = "10.9.11.2",
+        portal_host: str = "nac11.kku.ac.th",
+        central_url: str = "https://login.kku.ac.th",
+        log_fn: Optional[Callable[[str], None]] = None,
+        status_fn: Optional[Callable[[str], None]] = None,
+        stop_event: Optional[threading.Event] = None,
+    ) -> None:
+        self.username = username.strip()
+        self.password = password.strip()
+        self.gateway_ip = gateway_ip.strip() or "10.9.11.2"
+        self.portal_host = portal_host.strip() or "nac11.kku.ac.th"
+        self.central_url = (central_url.strip() or "https://login.kku.ac.th").rstrip("/")
+        self.log_fn = log_fn or (lambda msg: print(msg, flush=True))
+        self.status_fn = status_fn or (lambda _state: None)
+        self.stop_event = stop_event or threading.Event()
+        self.ssl_ctx = _create_unverified_ssl_context()
+        self.gateway_headers = {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
+            "Host": self.portal_host,
+        }
+
+    def _log(self, msg: str) -> None:
+        self.log_fn(msg)
+
+    def _set_status(self, state: str) -> None:
+        self.status_fn(state)
+
+    def _sleep(self, seconds: float) -> bool:
+        """Sleep interruptibly; returns True if stop was requested."""
+        return self.stop_event.wait(seconds)
+
+    def _probe_online(self) -> bool:
+        for url in CHECK_URLS:
+            if self.stop_event.is_set():
+                return False
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    if resp.status == 204:
+                        return True
+            except Exception:
+                pass
+        return False
+
+    def is_online(self, retries: int = 1, delay: int = 2) -> bool:
+        for attempt in range(retries):
+            if self.stop_event.is_set():
+                return False
+            if self._probe_online():
+                return True
+            if attempt < retries - 1 and self._sleep(delay):
+                return False
+        return False
+
+    def purge_kku_sessions(self) -> bool:
+        """Clear stale/ghost sessions from KKU Central Session Manager."""
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                if resp.status == 204:
-                    return True
-        except Exception:
-            pass
-    return False
+            cj = http.cookiejar.CookieJar()
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPCookieProcessor(cj),
+                urllib.request.HTTPSHandler(context=self.ssl_ctx),
+            )
 
+            auth_payload = base64.b64encode(
+                json.dumps(
+                    {"username": self.username, "password": self.password}
+                ).encode()
+            ).decode()
+            auth_data = urllib.parse.urlencode({"payload": auth_payload}).encode()
+            auth_req = urllib.request.Request(
+                f"{self.central_url}/auth/authorize",
+                data=auth_data,
+                headers={
+                    "User-Agent": "Mozilla/5.0",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            )
 
-def is_online(retries: int = 1, delay: int = 2) -> bool:
-    for attempt in range(retries):
-        if _probe_online():
-            return True
-        if attempt < retries - 1:
-            time.sleep(delay)
-    return False
+            with opener.open(auth_req, timeout=6) as resp:
+                auth_res = json.loads(resp.read().decode())
+                if auth_res.get("type") != "success":
+                    self._log(
+                        f"-> [Session Purge]: Authorize failed: {auth_res.get('msg')}"
+                    )
+                    return False
 
+            sess_req = urllib.request.Request(
+                f"{self.central_url}/session",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with opener.open(sess_req, timeout=6) as resp2:
+                html = resp2.read().decode("utf-8", errors="ignore")
+                session_values = re.findall(
+                    r'name=[\'"]selector\[\][\'\"][^>]*value=[\'"]([^\'"]+)[\'"]',
+                    html,
+                )
 
-def purge_kku_sessions() -> bool:
-    """Clear stale/ghost sessions from KKU Central Session Manager."""
-    try:
-        cj = http.cookiejar.CookieJar()
-        opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(cj),
-            urllib.request.HTTPSHandler(context=ctx),
-        )
-
-        # Step A: Authorize into Session Manager
-        auth_payload = base64.b64encode(
-            json.dumps({"username": USERNAME, "password": PASSWORD}).encode()
-        ).decode()
-        auth_data = urllib.parse.urlencode({"payload": auth_payload}).encode()
-        auth_req = urllib.request.Request(
-            f"{CENTRAL_URL}/auth/authorize",
-            data=auth_data,
-            headers={"User-Agent": "Mozilla/5.0", "X-Requested-With": "XMLHttpRequest"},
-        )
-
-        with opener.open(auth_req, timeout=6) as resp:
-            auth_res = json.loads(resp.read().decode())
-            if auth_res.get("type") != "success":
-                print(
-                    f"-> [Session Purge]: Authorize failed: {auth_res.get('msg')}",
-                    flush=True,
+            if not session_values:
+                self._log(
+                    "-> [Session Purge]: No active ghost sessions found on central."
                 )
                 return False
 
-        # Step B: Fetch active session IDs
-        sess_req = urllib.request.Request(
-            f"{CENTRAL_URL}/session", headers={"User-Agent": "Mozilla/5.0"}
-        )
-        with opener.open(sess_req, timeout=6) as resp2:
-            html = resp2.read().decode("utf-8", errors="ignore")
-            session_values = re.findall(
-                r'name=[\'"]selector\[\][\'\"][^>]*value=[\'"]([^\'"]+)[\'"]', html
+            self._log(
+                f"-> [Session Purge]: Found {len(session_values)} ghost session(s). Purging from central..."
             )
 
-        if not session_values:
-            print(
-                "-> [Session Purge]: No active ghost sessions found on central.",
-                flush=True,
+            purge_payload = base64.b64encode(
+                json.dumps(
+                    {
+                        "data": session_values,
+                        "password": self.password,
+                        "username": self.username,
+                    }
+                ).encode()
+            ).decode()
+            purge_data = urllib.parse.urlencode({"payload": purge_payload}).encode()
+            purge_req = urllib.request.Request(
+                f"{self.central_url}/session",
+                data=purge_data,
+                headers={
+                    "User-Agent": "Mozilla/5.0",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
             )
+
+            with opener.open(purge_req, timeout=6) as resp3:
+                purge_res = json.loads(resp3.read().decode())
+                self._log(
+                    f"-> [Session Purge]: Central response -> {purge_res.get('msg', 'Done')}"
+                )
+                return True
+
+        except Exception as exc:
+            self._log(f"-> [Session Purge Error]: {exc}")
             return False
 
-        print(
-            f"-> [Session Purge]: Found {len(session_values)} ghost session(s). Purging from central...",
-            flush=True,
+    def do_login(self) -> str:
+        cookie_jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(cookie_jar),
+            urllib.request.HTTPSHandler(context=self.ssl_ctx),
         )
 
-        # Step C: Disconnect all stale sessions
-        purge_payload = base64.b64encode(
-            json.dumps(
-                {
-                    "data": session_values,
-                    "password": PASSWORD,
-                    "username": USERNAME,
-                }
-            ).encode()
-        ).decode()
-        purge_data = urllib.parse.urlencode({"payload": purge_payload}).encode()
-        purge_req = urllib.request.Request(
-            f"{CENTRAL_URL}/session",
-            data=purge_data,
-            headers={"User-Agent": "Mozilla/5.0", "X-Requested-With": "XMLHttpRequest"},
-        )
+        gateway_error = ""
+        try:
+            # STEP 0: Clear any local gateway session first
+            try:
+                opener.open(
+                    urllib.request.Request(
+                        f"https://{self.gateway_ip}/logout",
+                        headers=self.gateway_headers,
+                    ),
+                    timeout=3,
+                )
+            except Exception:
+                pass
 
-        with opener.open(purge_req, timeout=6) as resp3:
-            purge_res = json.loads(resp3.read().decode())
-            print(
-                f"-> [Session Purge]: Central response -> {purge_res.get('msg', 'Done')}",
-                flush=True,
+            # STEP 1: Handshake with local MikroTik gateway
+            data1 = (
+                f"username={urllib.parse.quote(self.username)}"
+                f"&password={urllib.parse.quote(self.password)}"
+                "&dst=http%3A%2F%2F1.1.1.1&popup=true"
+            ).encode("utf-8")
+            req1 = urllib.request.Request(
+                f"https://{self.gateway_ip}/login",
+                data=data1,
+                headers=self.gateway_headers,
             )
+
+            with opener.open(req1, timeout=5) as resp1:
+                html1 = resp1.read().decode("utf-8", errors="ignore")
+                inputs1 = re.findall(
+                    r'name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']*)["\']'
+                    r'|value=["\']([^"\']*)["\'][^>]*name=["\']([^"\']+)["\']',
+                    html1,
+                    re.IGNORECASE,
+                )
+                data_dict1 = {
+                    (item[0] or item[3]): (item[1] or item[2]) for item in inputs1
+                }
+                data_dict1["password"] = self.password
+                data_dict1.pop("error", None)
+
+            # STEP 2: Authenticate with KKU Central RADIUS
+            data2 = urllib.parse.urlencode(data_dict1).encode("utf-8")
+            req2 = urllib.request.Request(
+                self.central_url,
+                data=data2,
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+
+            with opener.open(req2, timeout=5) as resp2:
+                html2 = resp2.read().decode("utf-8", errors="ignore")
+                inputs2 = re.findall(
+                    r'name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']*)["\']'
+                    r'|value=["\']([^"\']*)["\'][^>]*name=["\']([^"\']+)["\']',
+                    html2,
+                    re.IGNORECASE,
+                )
+                data_dict2 = {
+                    (item[0] or item[3]): (item[1] or item[2]) for item in inputs2
+                }
+
+            # STEP 3: Callback to local gateway with RADIUS token
+            data_dict2["username"] = self.username
+            data_dict2["password"] = self.password
+            data_dict2["dst"] = "http://1.1.1.1"
+            data_dict2["popup"] = "true"
+
+            data3 = urllib.parse.urlencode(data_dict2).encode("utf-8")
+            req3 = urllib.request.Request(
+                f"https://{self.gateway_ip}/login",
+                data=data3,
+                headers=self.gateway_headers,
+            )
+
+            with opener.open(req3, timeout=5) as resp3:
+                html3 = resp3.read().decode("utf-8", errors="ignore")
+                err_val_match = re.search(
+                    r'name=["\']error["\']\s+value=["\']([^"\']+)["\']',
+                    html3,
+                    re.IGNORECASE,
+                )
+                if err_val_match and err_val_match.group(1).strip():
+                    gateway_error = err_val_match.group(1).strip()
+                    self._log(f"-> [Gateway Message]: {gateway_error}")
+
+        except Exception as exc:
+            self._log(f"-> ERROR: {exc}")
+            gateway_error = str(exc)
+
+        return gateway_error
+
+    def attempt_recover_once(self) -> bool:
+        """Run one login + optional central purge cycle. Returns True if online."""
+        self._set_status("Reconnecting...")
+        self.do_login()
+        if self._sleep(5):
+            return False
+
+        if self.is_online():
+            self._log("-> ✅ Success! Internet is reachable.")
+            self._set_status("Online")
             return True
 
-    except Exception as exc:
-        print(f"-> [Session Purge Error]: {exc}", flush=True)
+        self._log(
+            "-> ⚠️ Login failed or blocked. Initiating Auto-Purge from KKU Central..."
+        )
+        purged = self.purge_kku_sessions()
+
+        if purged:
+            self._log("-> 🔄 Ghost sessions purged! Retrying login immediately...")
+            if self._sleep(3):
+                return False
+            self.do_login()
+            if self._sleep(5):
+                return False
+
+            if self.is_online():
+                self._log(
+                    "-> ✅ Success! Recovered automatically after central purge."
+                )
+                self._set_status("Online")
+                return True
+
         return False
 
-
-def do_login() -> str:
-    cookie_jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(cookie_jar),
-        urllib.request.HTTPSHandler(context=ctx),
-    )
-
-    gateway_error = ""
-    try:
-        # STEP 0: Clear any local gateway session first
-        try:
-            opener.open(
-                urllib.request.Request(
-                    f"https://{GATEWAY_IP}/logout", headers=GATEWAY_HEADERS
-                ),
-                timeout=3,
-            )
-        except Exception:
-            pass
-
-        # STEP 1: Handshake with local MikroTik gateway
-        data1 = (
-            f"username={urllib.parse.quote(USERNAME)}"
-            f"&password={urllib.parse.quote(PASSWORD)}"
-            "&dst=http%3A%2F%2F1.1.1.1&popup=true"
-        ).encode("utf-8")
-        req1 = urllib.request.Request(
-            f"https://{GATEWAY_IP}/login", data=data1, headers=GATEWAY_HEADERS
+    def run_forever(self) -> None:
+        self._log(
+            f"🚀 KKU Autonomous Auto-Relogin (Self-Healing Edition) "
+            f"[gateway={self.gateway_ip}, host={self.portal_host}]"
         )
+        self._set_status("Checking...")
+        fail_count = 0
 
-        with opener.open(req1, timeout=5) as resp1:
-            html1 = resp1.read().decode("utf-8", errors="ignore")
-            inputs1 = re.findall(
-                r'name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']*)["\']'
-                r'|value=["\']([^"\']*)["\'][^>]*name=["\']([^"\']+)["\']',
-                html1,
-                re.IGNORECASE,
-            )
-            data_dict1 = {(item[0] or item[3]): (item[1] or item[2]) for item in inputs1}
-            data_dict1["password"] = PASSWORD
-            data_dict1.pop("error", None)
+        while not self.stop_event.is_set():
+            if not self.is_online(retries=3, delay=2):
+                if self.stop_event.is_set():
+                    break
+                now_str = datetime.now().strftime("%H:%M:%S")
+                self._log(
+                    f"[{now_str}] ⚡ Connection lost! Waiting 10s for network to stabilize..."
+                )
+                self._set_status("Stabilizing...")
 
-        # STEP 2: Authenticate with KKU Central RADIUS
-        data2 = urllib.parse.urlencode(data_dict1).encode("utf-8")
-        req2 = urllib.request.Request(
-            CENTRAL_URL, data=data2, headers={"User-Agent": "Mozilla/5.0"}
-        )
+                if self._sleep(10):
+                    break
 
-        with opener.open(req2, timeout=5) as resp2:
-            html2 = resp2.read().decode("utf-8", errors="ignore")
-            inputs2 = re.findall(
-                r'name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']*)["\']'
-                r'|value=["\']([^"\']*)["\'][^>]*name=["\']([^"\']+)["\']',
-                html2,
-                re.IGNORECASE,
-            )
-            data_dict2 = {(item[0] or item[3]): (item[1] or item[2]) for item in inputs2}
+                if self.attempt_recover_once():
+                    fail_count = 0
+                    if self._sleep(10):
+                        break
+                    continue
 
-        # STEP 3: Callback to local gateway with RADIUS token
-        data_dict2["username"] = USERNAME
-        data_dict2["password"] = PASSWORD
-        data_dict2["dst"] = "http://1.1.1.1"
-        data_dict2["popup"] = "true"
+                if self.stop_event.is_set():
+                    break
 
-        data3 = urllib.parse.urlencode(data_dict2).encode("utf-8")
-        req3 = urllib.request.Request(
-            f"https://{GATEWAY_IP}/login", data=data3, headers=GATEWAY_HEADERS
-        )
+                cooldown = COOLDOWN_SCHEDULE[
+                    min(fail_count, len(COOLDOWN_SCHEDULE) - 1)
+                ]
+                fail_count += 1
+                self._set_status(f"Cooldown ({cooldown}s)")
+                self._log(
+                    f"-> ❌ Still blocked (attempt #{fail_count}). Applying {cooldown}s cooldown to avoid server rate limit..."
+                )
+                if self._sleep(cooldown):
+                    break
+            else:
+                fail_count = 0
+                self._set_status("Online")
+                if self._sleep(5):
+                    break
 
-        with opener.open(req3, timeout=5) as resp3:
-            html3 = resp3.read().decode("utf-8", errors="ignore")
-            err_val_match = re.search(
-                r'name=["\']error["\']\s+value=["\']([^"\']+)["\']',
-                html3,
-                re.IGNORECASE,
-            )
-            if err_val_match and err_val_match.group(1).strip():
-                gateway_error = err_val_match.group(1).strip()
-                print(f"-> [Gateway Message]: {gateway_error}", flush=True)
-
-    except Exception as exc:
-        print(f"-> ERROR: {exc}", flush=True)
-        gateway_error = str(exc)
-
-    return gateway_error
+        self._set_status("Stopped")
 
 
 def main() -> None:
-    print(
-        f"🚀 KKU Autonomous Auto-Relogin (Self-Healing Edition) "
-        f"[gateway={GATEWAY_IP}, host={PORTAL_HOST}]",
-        flush=True,
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+
+    username = os.environ.get("KKU_USERNAME", "").strip()
+    password = os.environ.get("KKU_PASSWORD", "").strip()
+    gateway_ip = os.environ.get("KKU_GATEWAY_IP", "10.9.11.2").strip()
+    portal_host = os.environ.get("KKU_PORTAL_HOST", "nac11.kku.ac.th").strip()
+    central_url = os.environ.get("KKU_CENTRAL_URL", "https://login.kku.ac.th").strip()
+
+    if not username or not password:
+        print(
+            "❌ Missing KKU_USERNAME or KKU_PASSWORD.\n"
+            "   Please copy .env.example to .env and fill in your credentials,\n"
+            "   or pass them via environment variables.",
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(1)
+
+    engine = AutologinEngine(
+        username=username,
+        password=password,
+        gateway_ip=gateway_ip,
+        portal_host=portal_host,
+        central_url=central_url,
     )
-    fail_count = 0
-
-    while True:
-        if not is_online(retries=3, delay=2):
-            now_str = datetime.now().strftime("%H:%M:%S")
-            print(
-                f"[{now_str}] ⚡ Connection lost! Waiting 10s for network to stabilize...",
-                flush=True,
-            )
-
-            time.sleep(10)
-
-            do_login()
-            time.sleep(5)
-
-            if is_online():
-                print("-> ✅ Success! Internet is reachable.", flush=True)
-                fail_count = 0
-                time.sleep(10)
-                continue
-
-            print(
-                "-> ⚠️ Login failed or blocked. Initiating Auto-Purge from KKU Central...",
-                flush=True,
-            )
-            purged = purge_kku_sessions()
-
-            if purged:
-                print(
-                    "-> 🔄 Ghost sessions purged! Retrying login immediately...",
-                    flush=True,
-                )
-                time.sleep(3)
-                do_login()
-                time.sleep(5)
-
-                if is_online():
-                    print(
-                        "-> ✅ Success! Recovered automatically after central purge.",
-                        flush=True,
-                    )
-                    fail_count = 0
-                    time.sleep(10)
-                    continue
-
-            cooldown = COOLDOWN_SCHEDULE[min(fail_count, len(COOLDOWN_SCHEDULE) - 1)]
-            fail_count += 1
-            print(
-                f"-> ❌ Still blocked (attempt #{fail_count}). Applying {cooldown}s cooldown to avoid server rate limit...",
-                flush=True,
-            )
-            time.sleep(cooldown)
-        else:
-            fail_count = 0
-            time.sleep(5)
+    try:
+        engine.run_forever()
+    except KeyboardInterrupt:
+        engine.stop_event.set()
+        print("\n👋 Stopped by user.", flush=True)
 
 
 if __name__ == "__main__":
