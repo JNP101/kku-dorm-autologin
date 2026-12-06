@@ -1,0 +1,15 @@
+[Unit]
+Description=KKU Dormitory Captive Portal Auto-Relogin Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/kku-dorm-autologin
+EnvironmentFile=/opt/kku-dorm-autologin/.env
+ExecStart=/usr/bin/python3 /opt/kku-dorm-autologin/kku_autologin.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
