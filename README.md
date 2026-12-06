@@ -76,14 +76,21 @@ cd kku-dorm-autologin
 
 ### Step 2: Find your dorm's Gateway IP and Portal Hostname
 
-Different KKU dormitories use different `nacXX` hostnames and gateway IPs (the defaults are `10.9.11.2` and `nac11.kku.ac.th`). You can find yours in two ways:
+Different KKU dormitories may use different `nacXX` hostnames and gateway IPs (the defaults in `.env.example` are `10.9.11.2` and `nac11.kku.ac.th`).
 
-- **Option 1 (Browser):** When the dorm login page pops up, check the URL bar — e.g. `https://nac14.kku.ac.th/login` means `KKU_PORTAL_HOST=nac14.kku.ac.th`.
-- **Option 2 (Terminal before logging in):**
+> **Note:** In a normal browser, the dorm gateway immediately redirects you to `https://login.kku.ac.th`, so you usually won't see `nacXX.kku.ac.th` in the URL bar.
+
+You can check your dorm's actual gateway and `nacXX` hostname like this:
+
+- **Method 1 (Terminal, before logging in):**
   ```bash
-  curl -I http://1.1.1.1
+  curl -I http://neverssl.com
   ```
-  Look at the `Location:` header for your dorm's portal URL/IP, or run `ip route | grep default` to check your gateway IP.
+  Look at the `Location:` header for the first redirect from your dorm gateway, or check your default gateway IP with `ip route | grep default`.
+- **Method 2 (Browser DevTools / Status page):**
+  Open `F12` -> **Network** tab before logging in to see the first redirect before `login.kku.ac.th`, or after logging in open `https://<GATEWAY_IP>/status` (e.g. `https://10.9.11.2/status`) and view page source to see your `nacXX.kku.ac.th` hostname.
+- **Method 3 (Start with the defaults):**
+  Try `KKU_GATEWAY_IP=10.9.11.2` and `KKU_PORTAL_HOST=nac11.kku.ac.th` first — if Step 4 logs in cleanly, you don't need to change them.
 
 ### Step 3: Create your `.env` file
 
@@ -203,7 +210,7 @@ Then add this line via `sudo crontab -e`:
 <details>
 <summary><b>How do I know which <code>nacXX.kku.ac.th</code> my dorm uses?</b></summary>
 
-Before logging in, open a plain HTTP site like `http://neverssl.com` in your browser. The captive portal will redirect you to your dorm's login URL (e.g. `https://nac12.kku.ac.th/login`), so set `KKU_PORTAL_HOST=nac12.kku.ac.th`.
+Because the browser redirects straight to `https://login.kku.ac.th`, check with `curl -I http://neverssl.com` before logging in, inspect the first redirect in Browser DevTools (`F12` -> Network), or view the source of `https://<GATEWAY_IP>/status` after logging in.
 
 </details>
 

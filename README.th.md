@@ -78,14 +78,21 @@ cd kku-dorm-autologin
 
 ### ขั้นที่ 2: เช็ก Gateway IP และ Hostname ของหอตัวเอง
 
-แต่ละหอใน มข. อาจใช้เลข `nacXX` หรือ IP Gateway ต่างกัน (ตัวอย่างในไฟล์ตั้งค่าเริ่มต้นคือ `10.9.11.2` และ `nac11.kku.ac.th`) สามารถเช็กของหอตัวเองได้ง่ายๆ 2 วิธี:
+แต่ละหอใน มข. อาจใช้เลข `nacXX` หรือ IP Gateway ต่างกัน (ค่าเริ่มต้นใน `.env.example` คือ `10.9.11.2` และ `nac11.kku.ac.th`)
 
-- **วิธีที่ 1 (ดูจากเบราว์เซอร์):** เวลาหน้าล็อกอินเน็ตหอเด้งขึ้นมา ให้ดูที่ช่อง URL ด้านบน เช่น `https://nac14.kku.ac.th/login` แสดงว่า `KKU_PORTAL_HOST` คือ `nac14.kku.ac.th`
-- **วิธีที่ 2 (ดูจาก Terminal ตอนยังไม่ได้ล็อกอิน):**
+> **หมายเหตุ:** เวลาเปิดหน้าล็อกอินในเบราว์เซอร์ปกติ ตัว Gateway ของหอจะ redirect ตรงไปที่ `https://login.kku.ac.th` ทันที ทำให้ในช่อง URL จะเห็นเป็น `login.kku.ac.th` แทนที่จะค้างอยู่ที่ `nacXX.kku.ac.th`
+
+วิธีเช็กค่าจริงของหอตัวเองมี 3 วิธีง่ายๆ ครับ:
+
+- **วิธีที่ 1 (Terminal ตอนยังไม่ได้ล็อกอิน):**
   ```bash
-  curl -I http://1.1.1.1
+  curl -I http://neverssl.com
   ```
-  ดูบรรทัด `Location:` จะเห็น URL/IP ของหน้าล็อกอินหอพัก หรือดู Gateway ด้วยคำสั่ง `ip route | grep default`
+  ดูบรรทัด `Location:` จะเห็น redirect แรกจาก Gateway ของหอพักก่อนส่งต่อไป `login.kku.ac.th` หรือเช็ก IP Gateway ด้วยคำสั่ง `ip route | grep default`
+- **วิธีที่ 2 (Browser DevTools / หน้า Status):**
+  กด `F12` -> แท็บ **Network** ก่อนล็อกอินเพื่อดู redirect แรก หรือหลังล็อกอินแล้วลองเปิด `https://<GATEWAY_IP>/status` (เช่น `https://10.9.11.2/status`) แล้วดู Page Source จะเห็นชื่อ `nacXX.kku.ac.th` ของหอนั้นๆ
+- **วิธีที่ 3 (ลองใช้ค่าเริ่มต้นก่อน):**
+  ลองใส่ `KKU_GATEWAY_IP=10.9.11.2` และ `KKU_PORTAL_HOST=nac11.kku.ac.th` ดูก่อน ถ้าทดสอบในขั้นที่ 4 แล้วล็อกอินผ่านก็ใช้ค่านี้ได้เลยครับ
 
 ### ขั้นที่ 3: สร้างไฟล์ `.env` เพื่อใส่รหัสผ่าน
 
@@ -205,7 +212,7 @@ sudo chmod +x /usr/local/bin/kku-watchdog.sh
 <details>
 <summary><b>ไม่รู้ว่าหอตัวเองใช้ <code>nacXX.kku.ac.th</code> ตัวไหน</b></summary>
 
-ลองเปิดเบราว์เซอร์เข้าเว็บที่ไม่ใช่ HTTPS เช่น `http://neverssl.com` ในขณะที่ยังไม่ล็อกอิน หน้า Portal จะ redirect ไปยัง URL ของหอนั้นๆ เช่น `https://nac12.kku.ac.th/login` ก็ให้นำ `nac12.kku.ac.th` มาใส่ใน `KKU_PORTAL_HOST` ครับ
+เพราะเบราว์เซอร์จะ redirect ตรงไปหน้า `https://login.kku.ac.th` ทันที ให้เช็กด้วยคำสั่ง `curl -I http://neverssl.com` ตอนยังไม่ล็อกอิน หรือดู redirect แรกใน Browser DevTools (`F12` -> แท็บ Network) หรือเปิดดู Page Source ของ `https://<GATEWAY_IP>/status` หลังล็อกอินแล้วครับ
 
 </details>
 
