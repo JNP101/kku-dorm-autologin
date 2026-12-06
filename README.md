@@ -1,53 +1,55 @@
 # KKU Dorm Auto-Login (Self-Healing Edition)
 
-สคริปต์ช่วยล็อกอินเน็ตหอพักมหาวิทยาลัยขอนแก่น (KKU Dormitory Captive Portal) อัตโนมัติแบบ **24/7** ใช้ได้กับเน็ตหอพักที่ใช้ระบบ MikroTik Hotspot + RADIUS (`login.kku.ac.th`) โดยไม่ต้องเปิดเบราว์เซอร์มากดล็อกอินใหม่ทุกวัน
+> 🌐 **Language:** **English** | [ภาษาไทย](README.th.md)
 
-> **จุดเด่น:** ใช้แค่ Python 3 มาตรฐานที่ติดมากับ Linux อยู่แล้ว **ไม่ต้องติดตั้ง library เพิ่ม (`pip install` ไม่ต้องใช้)**
+An automated **24/7** captive-portal auto-relogin service for Khon Kaen University (KKU) dormitories using MikroTik Hotspot + Central RADIUS (`login.kku.ac.th`) — no browser required.
 
----
-
-## ทำไมต้องใช้สคริปต์นี้?
-
-ปกติเน็ตหอพัก มข. จะตัด session ทุกๆ 24 ชั่วโมง (หรือตอนไฟตก/เน็ตกระตุก) ซึ่งมักเจอปัญหา 3 อย่าง:
-1. **ต้องคอยเปิดหน้าเว็บล็อกอินใหม่เอง** เวลาโดนตัดตอนเที่ยงคืนหรือกำลังไม่อยู่ห้อง
-2. **ติด Ghost Session (`Incorrect Username or Password`)** — แม้รหัสจะถูก แต่ฝั่ง `login.kku.ac.th` ยังค้าง session เก่าอยู่ ทำให้ล็อกอินซ้ำไม่ผ่านจนกว่าจะเข้าไปกด Clear Session เอง
-3. **เน็ตแกว่งสั้นๆ** — ตัวเช็กทั่วไปอาจเข้าใจผิดว่าเน็ตหลุดแล้วสั่ง logout ตัวเองซ้ำๆ
-
-สคริปต์นี้แก้ทั้ง 3 ปัญหาให้อัตโนมัติด้วยระบบ **Self-Healing**:
-- **Dual Health Check**: เช็กเน็ตผ่านทั้ง Google (`gstatic.com/generate_204`) และ Cloudflare (`cp.cloudflare.com/generate_204`) ต้องไม่ผ่านติดกัน 3 รอบถึงจะถือว่าหลุดจริง (ไม่หลุดตามอาการสะดุดแวบเดียว)
-- **3-Step MikroTik + RADIUS Handshake**: จำลองขั้นตอนล็อกอิน 3 จังหวะเหมือนเบราว์เซอร์จริง (`Gateway -> login.kku.ac.th -> Gateway Callback`)
-- **Auto-Purge Ghost Session**: ถ้าล็อกอินรอบแรกไม่ผ่าน จะเข้าไปล้าง session ค้างที่ `login.kku.ac.th/session` แล้วล็อกอินซ้ำทันที
-- **Progressive Backoff**: ถ้าเน็ต/ไฟเบอร์ต้นทางล่มยาว จะหน่วงเวลาแบบไต่ระดับ (`30s -> 60s -> 120s -> 300s`) เพื่อไม่ให้ยิงถี่จนโดน server บล็อก
+> **Zero external dependencies:** Runs on standard Python 3 out of the box (no `pip install` needed).
 
 ---
 
-## ภาพรวมการทำงาน
+## Why Use This?
 
-### 1. การต่อใช้งานในหอพัก (Network Setup)
+KKU dormitory internet automatically disconnects every 24 hours (and during power/fiber interruptions), which commonly causes three headaches:
+1. **Manual re-login every day** whenever your session expires at midnight or while you are away.
+2. **Stuck Ghost Sessions (`Incorrect Username or Password`)** — even with the right password, `login.kku.ac.th` still holds an old session until you manually clear it in the web portal.
+3. **Brief network hiccups** — naive health checks can misread a 3-second blip as a disconnect and log you out unnecessarily.
 
-ควรรันสคริปต์นี้ไว้บนเครื่องที่เปิดตลอด 24 ชม. ที่ต่ออยู่กับพอร์ตแลนหอพัก (เช่น Raspberry Pi, Mini PC, โน้ตบุ๊กเก่า หรือ VM/LXC บน Proxmox) จากนั้นค่อยแชร์เน็ตต่อเข้า Router ของห้องเพื่อให้มือถือ/โน้ตบุ๊กทุกเครื่องออกเน็ตได้ตลอด
+This script solves all three with a **Self-Healing** loop:
+- **Dual Health Check**: Probes both Google (`gstatic.com/generate_204`) and Cloudflare (`cp.cloudflare.com/generate_204`) and requires **3 consecutive failures** before declaring a real disconnect.
+- **3-Step MikroTik + RADIUS Handshake**: Replays the exact browser login flow (`Gateway -> login.kku.ac.th -> Gateway Callback`).
+- **Auto-Purge Ghost Sessions**: If login fails, automatically clears stale sessions via `login.kku.ac.th/session` and retries immediately.
+- **Progressive Backoff**: During prolonged fiber/ISP outages, backs off gracefully (`30s -> 60s -> 120s -> 300s`) to avoid server rate limits.
+
+---
+
+## How It Works
+
+### 1. Recommended Dorm Network Setup
+
+Run this script on an always-on Linux machine connected to your dorm wall port (e.g., Raspberry Pi, Mini PC, old laptop, or Proxmox VM/LXC), then share the connection to your room's Wi-Fi router so all your devices stay online 24/7.
 
 ![Network Setup](assets/network-setup.png)
 
-### 2. ขั้นตอน Self-Healing ของสคริปต์
+### 2. Self-Healing Workflow
 
 ![Workflow Diagram](assets/workflow-diagram.png)
 
 <details>
-<summary>ดูแผนภาพ Flowchart แบบละเอียด (Mermaid)</summary>
+<summary>View detailed Mermaid flowchart</summary>
 
 ```mermaid
 flowchart TD
-    A[เช็กเน็ตทุก 5 วินาที] -->|ผ่าน Google หรือ Cloudflare 204| A
-    A -->|ไม่ผ่านติดกัน 3 รอบ| B[รอ 10 วินาทีให้เน็ตนิ่ง]
-    B --> C[ยิงล็อกอิน 3-Step Handshake]
-    C --> D{ออกเน็ตได้ไหม?}
-    D -->|ได้| A
-    D -->|ไม่ได้ / ติด Ghost Session| E[เข้า login.kku.ac.th ล้าง Session เก่า]
-    E -->|ล้างสำเร็จ| F[ล็อกอินใหม่อีกครั้งทันที]
-    F --> G{ออกเน็ตได้ไหม?}
-    G -->|ได้| A
-    G -->|ยังไม่ได้| H["หน่วงเวลา 30s -> 60s -> 120s -> 300s"]
+    A[Check internet every 5s] -->|Google or Cloudflare 204 OK| A
+    A -->|Failed 3 times in a row| B[Wait 10s for network to stabilize]
+    B --> C[Run 3-Step Login Handshake]
+    C --> D{Online?}
+    D -->|Yes| A
+    D -->|No / Ghost Session| E[Purge stale sessions on login.kku.ac.th]
+    E -->|Purged| F[Retry login immediately]
+    F --> G{Online?}
+    G -->|Yes| A
+    G -->|Still blocked| H["Progressive backoff: 30s -> 60s -> 120s -> 300s"]
     H --> A
 ```
 
@@ -55,162 +57,160 @@ flowchart TD
 
 ---
 
-## สิ่งที่ต้องเตรียมก่อนเริ่ม
+## Prerequisites
 
-- เครื่อง Linux (Ubuntu / Debian / Raspberry Pi OS / Arch / Proxmox LXC) ที่ต่อสาย LAN หรือ Wi-Fi ของหอพัก
-- มี `python3` (เวอร์ชัน 3.8 ขึ้นไป) และ `git`
-- รหัสนักศึกษา และรหัสผ่าน KKU Net ของตัวเอง
+- A Linux machine (Ubuntu / Debian / Raspberry Pi OS / Arch / Proxmox LXC) connected to the KKU dorm network
+- `python3` (3.8+) and `git`
+- Your KKU student ID and KKU Net password
 
 ---
 
-## คู่มือติดตั้งทีละขั้น (สำหรับมือใหม่)
+## Step-by-Step Beginner Setup
 
-### ขั้นที่ 1: ดาวน์โหลดโปรเจกต์ลงเครื่อง
-
-เปิด Terminal แล้วพิมพ์คำสั่งนี้:
+### Step 1: Clone the repository
 
 ```bash
 git clone https://github.com/JNP101/kku-dorm-autologin.git
 cd kku-dorm-autologin
 ```
 
-### ขั้นที่ 2: เช็ก Gateway IP และ Hostname ของหอตัวเอง
+### Step 2: Find your dorm's Gateway IP and Portal Hostname
 
-แต่ละหอใน มข. อาจใช้เลข `nacXX` หรือ IP Gateway ต่างกัน (ตัวอย่างในไฟล์ตั้งค่าเริ่มต้นคือ `10.9.11.2` และ `nac11.kku.ac.th`) สามารถเช็กของหอตัวเองได้ง่ายๆ 2 วิธี:
+Different KKU dormitories use different `nacXX` hostnames and gateway IPs (the defaults are `10.9.11.2` and `nac11.kku.ac.th`). You can find yours in two ways:
 
-- **วิธีที่ 1 (ดูจากเบราว์เซอร์):** เวลาหน้าล็อกอินเน็ตหอเด้งขึ้นมา ให้ดูที่ช่อง URL ด้านบน เช่น `https://nac14.kku.ac.th/login` แสดงว่า `KKU_PORTAL_HOST` คือ `nac14.kku.ac.th`
-- **วิธีที่ 2 (ดูจาก Terminal ตอนยังไม่ได้ล็อกอิน):**
+- **Option 1 (Browser):** When the dorm login page pops up, check the URL bar — e.g. `https://nac14.kku.ac.th/login` means `KKU_PORTAL_HOST=nac14.kku.ac.th`.
+- **Option 2 (Terminal before logging in):**
   ```bash
   curl -I http://1.1.1.1
   ```
-  ดูบรรทัด `Location:` จะเห็น URL/IP ของหน้าล็อกอินหอพัก หรือดู Gateway ด้วยคำสั่ง `ip route | grep default`
+  Look at the `Location:` header for your dorm's portal URL/IP, or run `ip route | grep default` to check your gateway IP.
 
-### ขั้นที่ 3: สร้างไฟล์ `.env` เพื่อใส่รหัสผ่าน
+### Step 3: Create your `.env` file
 
-คัดลอกไฟล์ตัวอย่าง `.env.example` มาเป็น `.env` แล้วเปิดแก้ไข:
+Copy `.env.example` to `.env` and edit it:
 
 ```bash
 cp .env.example .env
 nano .env
 ```
 
-แก้ค่าให้ตรงกับบัญชีและหอพักของคุณ:
+Update the values with your credentials and dorm settings:
 
 ```env
 KKU_USERNAME=69xxxxxxxx
-KKU_PASSWORD=รหัสผ่านของคุณ
+KKU_PASSWORD=your_password_here
 KKU_GATEWAY_IP=10.9.11.2
 KKU_PORTAL_HOST=nac11.kku.ac.th
 KKU_CENTRAL_URL=https://login.kku.ac.th
 ```
 
-> **วิธีบันทึกใน `nano`:** กด `Ctrl + O` -> กด `Enter` -> กด `Ctrl + X` เพื่อออก  
-> **สำคัญ:** ไฟล์ `.env` ถูกใส่ไว้ใน `.gitignore` แล้ว เพื่อป้องกันไม่ให้เผลออัปโหลดรหัสผ่านขึ้น GitHub
+> **Saving in `nano`:** Press `Ctrl + O` -> `Enter` -> `Ctrl + X` to exit.  
+> **Security:** `.env` is already listed in `.gitignore` so your password is never committed to Git.
 
-### ขั้นที่ 4: ทดสอบรันด้วยมือก่อน (Test Run)
+### Step 4: Test run manually
 
-ลองรันสคริปต์ดูก่อนว่าทำงานผ่านไหม:
+Run the script directly to verify everything works:
 
 ```bash
 python3 kku_autologin.py
 ```
 
-ถ้าปกติจะขึ้นข้อความประมาณนี้:
+Expected startup output:
 ```text
 🚀 KKU Autonomous Auto-Relogin (Self-Healing Edition) [gateway=10.9.11.2, host=nac11.kku.ac.th]
 ```
-ถ้าตอนนั้นเน็ตยังไม่ได้ล็อกอิน สคริปต์จะต่อให้อัตโนมัติภายใน ~15 วินาทีแล้วขึ้น:
+If your connection is currently unauthenticated, it will automatically log in within ~15 seconds:
 ```text
 [22:23:02] ⚡ Connection lost! Waiting 10s for network to stabilize...
 -> ✅ Success! Internet is reachable.
 ```
-เมื่อทดสอบผ่านแล้ว กด `Ctrl + C` เพื่อหยุดชั่วคราว แล้วไปขั้นที่ 5 เพื่อตั้งให้รันอัตโนมัติในพื้นหลังครับ
+Press `Ctrl + C` to stop the manual test, then continue to Step 5 to run it 24/7 in the background.
 
-### ขั้นที่ 5: ตั้งค่าให้รันอัตโนมัติ 24/7 ด้วย `systemd` (แนะนำ)
+### Step 5: Run 24/7 in the background with `systemd` (Recommended)
 
-ขั้นตอนนี้จะทำให้สคริปต์เปิดทำงานเองอัตโนมัติทุกครั้งที่เปิดเครื่อง/ไฟดับแล้วติดใหม่:
+This ensures the script starts automatically on boot and restarts if it ever exits:
 
-1. ย้ายโฟลเดอร์ไปไว้ที่ `/opt/kku-dorm-autologin` และล็อกสิทธิ์ไฟล์ `.env` ให้ปลอดภัย:
+1. Copy the script and `.env` to `/opt/kku-dorm-autologin` and lock down file permissions:
    ```bash
    sudo mkdir -p /opt/kku-dorm-autologin
    sudo cp kku_autologin.py .env /opt/kku-dorm-autologin/
    sudo chmod 600 /opt/kku-dorm-autologin/.env
    ```
 
-2. คัดลอกไฟล์ service ไปที่ `/etc/systemd/system/` แล้วสั่งเปิดใช้งาน:
+2. Install and enable the `systemd` service:
    ```bash
    sudo cp systemd/kku-autologin.service /etc/systemd/system/
    sudo systemctl daemon-reload
    sudo systemctl enable --now kku-autologin
    ```
 
-3. ตรวจสอบสถานะการทำงาน:
+3. Verify the service is running:
    ```bash
    sudo systemctl status kku-autologin
    ```
-   ถ้าขึ้น `Active: active (running)` สีเขียว แปลว่าเรียบร้อยแล้วครับ!
+   You should see `Active: active (running)`.
 
-### ขั้นที่ 6: (ทางเลือก) ติดตั้ง Cron Watchdog สำรอง
+### Step 6: (Optional) Install the Cron Watchdog
 
-เผื่อกรณีที่ service หยุดทำงานโดยไม่คาดคิด สามารถตั้ง cron ให้เช็กซ้ำทุก 15 นาทีได้:
+As an extra safety net, you can install a cron job that checks connectivity every 15 minutes and restarts `kku-autologin` if it ever stopped:
 
 ```bash
 sudo cp scripts/kku-watchdog.sh /usr/local/bin/kku-watchdog.sh
 sudo chmod +x /usr/local/bin/kku-watchdog.sh
 ```
-จากนั้นเพิ่มบรรทัดนี้ใน `sudo crontab -e`:
+Then add this line via `sudo crontab -e`:
 ```cron
 */15 * * * * /usr/local/bin/kku-watchdog.sh
 ```
 
 ---
 
-## คำสั่งดู Log และดูแลระบบประจำวัน
+## Daily Monitoring Commands
 
-- **ดู log แบบเรียลไทม์:**
+- **Follow live logs:**
   ```bash
   sudo journalctl -u kku-autologin -f
   ```
-- **ดู log ย้อนหลัง 50 บรรทัดล่าสุด:**
+- **View the last 50 log lines:**
   ```bash
   sudo journalctl -u kku-autologin -n 50 --no-pager
   ```
-- **รีสตาร์ทหลังแก้รหัสผ่านใน `/opt/kku-dorm-autologin/.env`:**
+- **Restart after editing `/opt/kku-dorm-autologin/.env`:**
   ```bash
   sudo systemctl restart kku-autologin
   ```
 
 ---
 
-## แก้ปัญหาเบื้องต้น (FAQ)
+## Troubleshooting (FAQ)
 
 <details>
-<summary><b>ขึ้นว่า <code>Incorrect Username or Password</code> ทั้งที่ใส่รหัสถูก</b></summary>
+<summary><b>Seeing <code>Incorrect Username or Password</code> even though my password is correct</b></summary>
 
-1. เช็กว่าใส่ `KKU_USERNAME` และ `KKU_PASSWORD` ใน `.env` ถูกต้อง (ไม่มีเว้นวรรคเกิน)
-2. ถ้าปกติเคยต่อผ่านมาก่อน มักเกิดจาก **Ghost Session** ค้างที่ระบบกลาง ซึ่งสคริปต์จะวิ่งไปล้างที่ `login.kku.ac.th/session` ให้อัตโนมัติใน 3 วินาทีถัดไป
-3. ถ้าเกิดตอนไฟเบอร์หอเพิ่งซ่อมเสร็จ ระบบหลังบ้านอาจกำลังซิงค์ข้อมูล สคริปต์จะหน่วงเวลา (`30s -> 60s -> 120s -> 300s`) แล้วลองใหม่ให้เอง
+1. Double-check `KKU_USERNAME` and `KKU_PASSWORD` in `.env` (ensure there are no extra spaces).
+2. If it worked previously, it is usually a **Ghost Session** stuck on the central server — the script will automatically purge it via `login.kku.ac.th/session` and retry within 3 seconds.
+3. If it happens right after a dorm fiber/power restoration, the central RADIUS backend may still be syncing; the script will back off (`30s -> 60s -> 120s -> 300s`) and recover automatically.
 
 </details>
 
 <details>
-<summary><b>ขึ้นว่า <code>Missing KKU_USERNAME or KKU_PASSWORD</code></b></summary>
+<summary><b>Seeing <code>Missing KKU_USERNAME or KKU_PASSWORD</code></b></summary>
 
-ยังไม่ได้สร้างไฟล์ `.env` หรือวางไฟล์ `.env` ไว้คนละโฟลเดอร์กับ `kku_autologin.py` ให้เช็กว่าทำขั้นที่ 3 และ 5 ครบแล้ว
+`.env` has not been created yet or is not in the same directory as `kku_autologin.py`. Re-check Steps 3 and 5.
 
 </details>
 
 <details>
-<summary><b>ไม่รู้ว่าหอตัวเองใช้ <code>nacXX.kku.ac.th</code> ตัวไหน</b></summary>
+<summary><b>How do I know which <code>nacXX.kku.ac.th</code> my dorm uses?</b></summary>
 
-ลองเปิดเบราว์เซอร์เข้าเว็บที่ไม่ใช่ HTTPS เช่น `http://neverssl.com` ในขณะที่ยังไม่ล็อกอิน หน้า Portal จะ redirect ไปยัง URL ของหอนั้นๆ เช่น `https://nac12.kku.ac.th/login` ก็ให้นำ `nac12.kku.ac.th` มาใส่ใน `KKU_PORTAL_HOST` ครับ
+Before logging in, open a plain HTTP site like `http://neverssl.com` in your browser. The captive portal will redirect you to your dorm's login URL (e.g. `https://nac12.kku.ac.th/login`), so set `KKU_PORTAL_HOST=nac12.kku.ac.th`.
 
 </details>
 
 ---
 
-## ข้อควรระวังและสิทธิ์การใช้งาน
+## Disclaimer & License
 
-- โปรเจกต์นี้สร้างขึ้นเพื่ออำนวยความสะดวกในการเชื่อมต่ออินเทอร์เน็ตสำหรับบัญชีผู้ใช้ของตนเองในหอพัก มข. โดยจำลองการล็อกอินตามขั้นตอนปกติของระบบเท่านั้น
-- **ห้ามอัปโหลดไฟล์ `.env` หรือรหัสผ่านส่วนตัวขึ้น GitHub เด็ดขาด**
-- เผยแพร่ภายใต้สัญญาอนุญาต [MIT License](LICENSE)
+- This tool is intended solely to automate normal captive-portal login for your own KKU user account on the dormitory network.
+- **Never commit your `.env` file or personal credentials to GitHub.**
+- Licensed under the [MIT License](LICENSE).
