@@ -75,7 +75,7 @@ flowchart TD
 - **ไฟล์สำเร็จรูปในหน้า Releases:**
   - **Windows:** `KKU-AutoLogin.exe`
   - **Linux:** `kku-autologin-linux`
-  - **macOS:** รันจากซอร์สโค้ดด้วย `python3 kku_autologin_gui.py`
+  - **macOS:** `KKU-AutoLogin-macOS.zip`
 - **ความสามารถในแอป:** มีปุ่ม **Auto-Detect** หา Gateway/`nacXX` อัตโนมัติ, แจ้งเตือนเข้า Discord/Slack **Webhook** (ทางเลือก), พับลง **System Tray**, และติ๊ก **Start with Windows** ได้ในตัว
 - **รันจากซอร์สโค้ด:**
   ```bash

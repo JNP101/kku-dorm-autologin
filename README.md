@@ -75,7 +75,7 @@ If you prefer a graphical window instead of editing `.env` and running commands 
 - **Prebuilt Downloads (Releases):**
   - **Windows:** `KKU-AutoLogin.exe`
   - **Linux:** `kku-autologin-linux`
-  - **macOS:** Run from source via `python3 kku_autologin_gui.py`
+  - **macOS:** `KKU-AutoLogin-macOS.zip`
 - **Features:** One-click **Auto-Detect** for your dorm gateway/`nacXX`, optional Discord/Slack **Webhook** alerts, **System Tray** minimization, and **Start with Windows**.
 - **Run from source:**
   ```bash
