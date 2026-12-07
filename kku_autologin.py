@@ -28,7 +28,7 @@ CHECK_URLS = (
     "http://cp.cloudflare.com/generate_204",
 )
 
-COOLDOWN_SCHEDULE = (10, 30, 60, 120, 300)
+COOLDOWN_SCHEDULE = (5, 15, 30, 60, 120, 300)
 PROACTIVE_REFRESH_MARGIN_SEC = 300
 STATUS_CHECK_INTERVAL_SEC = 60
 
@@ -64,6 +64,14 @@ def _create_unverified_ssl_context() -> ssl.SSLContext:
     return ctx
 
 
+def _safe_print(msg: str) -> None:
+    try:
+        print(msg, flush=True)
+    except UnicodeEncodeError:
+        enc = sys.stdout.encoding or "utf-8"
+        print(msg.encode(enc, errors="replace").decode(enc, errors="replace"), flush=True)
+
+
 class AutologinEngine:
     """Reusable self-healing captive-portal login engine for CLI and GUI."""
 
@@ -83,7 +91,7 @@ class AutologinEngine:
         self.gateway_ip = gateway_ip.strip() or "10.9.11.2"
         self.portal_host = portal_host.strip() or "nac11.kku.ac.th"
         self.central_url = (central_url.strip() or "https://login.kku.ac.th").rstrip("/")
-        self.log_fn = log_fn or (lambda msg: print(msg, flush=True))
+        self.log_fn = log_fn or _safe_print
         self.status_fn = status_fn or (lambda _state: None)
         self.stop_event = stop_event or threading.Event()
         self.ssl_ctx = _create_unverified_ssl_context()
@@ -108,7 +116,7 @@ class AutologinEngine:
                 return False
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=5) as resp:
+                with urllib.request.urlopen(req, timeout=2) as resp:
                     if resp.status == 204:
                         return True
             except Exception:
@@ -328,13 +336,10 @@ class AutologinEngine:
         """Run one login + optional central purge cycle. Returns True if online."""
         self._set_status("Reconnecting...")
         err = self.do_login()
-        if not err:
-            if self._sleep(2):
-                return False
-            if self.is_online():
-                self._log("-> ✅ Success! Internet is reachable.")
-                self._set_status("Online")
-                return True
+        if not err and self.is_online(retries=2, delay=1):
+            self._log("-> ✅ Success! Internet is reachable.")
+            self._set_status("Online")
+            return True
 
         self._log(
             "-> ⚠️ Login failed or blocked. Initiating Auto-Purge from KKU Central..."
@@ -343,18 +348,15 @@ class AutologinEngine:
 
         if purged:
             self._log("-> 🔄 Ghost sessions purged! Retrying login immediately...")
-            if self._sleep(2):
+            if self._sleep(1):
                 return False
             retry_err = self.do_login()
-            if not retry_err:
-                if self._sleep(2):
-                    return False
-                if self.is_online():
-                    self._log(
-                        "-> ✅ Success! Recovered automatically after central purge."
-                    )
-                    self._set_status("Online")
-                    return True
+            if not retry_err and self.is_online(retries=2, delay=1):
+                self._log(
+                    "-> ✅ Success! Recovered automatically after central purge."
+                )
+                self._set_status("Online")
+                return True
 
         return False
 
@@ -368,22 +370,22 @@ class AutologinEngine:
         last_status_check = 0.0
 
         while not self.stop_event.is_set():
-            if not self.is_online(retries=3, delay=2):
+            if not self.is_online(retries=2, delay=1):
                 if self.stop_event.is_set():
                     break
                 now_str = datetime.now().strftime("%H:%M:%S")
                 self._log(
-                    f"[{now_str}] ⚡ Connection lost! Waiting 3s for network to stabilize..."
+                    f"[{now_str}] ⚡ Connection lost! Waiting 1s for network to stabilize..."
                 )
                 self._set_status("Stabilizing...")
 
-                if self._sleep(3):
+                if self._sleep(1):
                     break
 
                 if self.attempt_recover_once():
                     fail_count = 0
                     last_status_check = time.monotonic()
-                    if self._sleep(10):
+                    if self._sleep(3):
                         break
                     continue
 
@@ -418,11 +420,11 @@ class AutologinEngine:
                         )
                         if self.attempt_recover_once():
                             last_status_check = time.monotonic()
-                            if self._sleep(10):
+                            if self._sleep(3):
                                 break
                             continue
 
-                if self._sleep(5):
+                if self._sleep(3):
                     break
 
         self._set_status("Stopped")
