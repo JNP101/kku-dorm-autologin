@@ -59,38 +59,9 @@ jobs:
           name: KKU-AutoLogin-Linux
           path: dist/kku-autologin-linux
 
-  build-macos:
-    runs-on: macos-14
-    timeout-minutes: 20
-    continue-on-error: true
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install GUI & build dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-gui.txt
-
-      - name: Build KKU-AutoLogin.app
-        run: |
-          pyinstaller --noconfirm --windowed --name KKU-AutoLogin --add-data "assets:assets" kku_autologin_gui.py
-          cd dist && zip -r KKU-AutoLogin-macOS.zip KKU-AutoLogin.app
-
-      - name: Upload macOS app artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: KKU-AutoLogin-macOS
-          path: dist/KKU-AutoLogin-macOS.zip
-
   release:
-    needs: [build-windows, build-linux, build-macos]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.build-windows.result == 'success' && needs.build-linux.result == 'success'
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Download all build artifacts
