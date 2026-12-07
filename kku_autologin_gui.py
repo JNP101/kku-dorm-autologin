@@ -25,7 +25,7 @@ except ImportError as exc:
     )
     sys.exit(1)
 
-from kku_autologin import AutologinEngine, load_dotenv
+from kku_autologin import AutologinEngine, detect_dorm_gateway, load_dotenv, send_webhook
 
 try:
     import pystray
@@ -58,6 +58,7 @@ def load_config() -> Dict[str, Any]:
         "gateway_ip": "10.9.11.2",
         "portal_host": "nac11.kku.ac.th",
         "central_url": "https://login.kku.ac.th",
+        "webhook_url": "",
         "auto_connect": True,
     }
     if cfg_path.is_file():
@@ -75,6 +76,7 @@ def load_config() -> Dict[str, Any]:
     defaults["gateway_ip"] = os.environ.get("KKU_GATEWAY_IP", defaults["gateway_ip"])
     defaults["portal_host"] = os.environ.get("KKU_PORTAL_HOST", defaults["portal_host"])
     defaults["central_url"] = os.environ.get("KKU_CENTRAL_URL", defaults["central_url"])
+    defaults["webhook_url"] = os.environ.get("KKU_WEBHOOK_URL", defaults["webhook_url"])
     return defaults
 
 
@@ -132,8 +134,9 @@ class KKUAutoLoginApp:
     def __init__(self, start_minimized: bool = False) -> None:
         self.root = tk.Tk()
         self.root.title(APP_NAME)
-        self.root.geometry("620x560")
-        self.root.minsize(540, 480)
+        self.root.geometry("640x600")
+        self.root.minsize(560, 520)
+        self._apply_window_icon()
 
         self.events: "queue.Queue[tuple[str, str]]" = queue.Queue()
         self.worker_thread: Optional[threading.Thread] = None
@@ -189,30 +192,40 @@ class KKUAutoLoginApp:
         self.gateway_var = tk.StringVar()
         self.portal_var = tk.StringVar()
         self.central_var = tk.StringVar()
+        self.webhook_var = tk.StringVar()
         self.show_pw_var = tk.BooleanVar(value=False)
         self.auto_connect_var = tk.BooleanVar(value=True)
         self.win_autostart_var = tk.BooleanVar(value=is_windows_autostart_enabled())
 
         rows = [
-            ("KKU Username:", self.username_var, False),
-            ("KKU Password:", self.password_var, True),
-            ("Gateway IP:", self.gateway_var, False),
-            ("Portal Host:", self.portal_var, False),
-            ("Central URL:", self.central_var, False),
+            ("KKU Username:", self.username_var, False, None),
+            ("KKU Password:", self.password_var, True, "pw"),
+            ("Gateway IP:", self.gateway_var, False, "detect"),
+            ("Portal Host:", self.portal_var, False, None),
+            ("Central URL:", self.central_var, False, None),
+            ("Webhook URL (Optional):", self.webhook_var, False, "webhook"),
         ]
 
-        for idx, (label, var, is_pw) in enumerate(rows):
+        for idx, (label, var, is_pw, action) in enumerate(rows):
             ttk.Label(form, text=label).grid(row=idx, column=0, sticky=tk.W, pady=3, padx=(0, 8))
             entry = ttk.Entry(form, textvariable=var, show="•" if is_pw else "")
             entry.grid(row=idx, column=1, sticky=tk.EW, pady=3)
-            if is_pw:
+            if action == "pw":
                 self.pw_entry = entry
                 ttk.Checkbutton(
                     form,
                     text="Show",
                     variable=self.show_pw_var,
                     command=self._toggle_pw,
-                ).grid(row=idx, column=2, padx=(6, 0))
+                ).grid(row=idx, column=2, padx=(6, 0), sticky=tk.W)
+            elif action == "detect":
+                ttk.Button(
+                    form, text="Auto-Detect", command=self.trigger_autodetect
+                ).grid(row=idx, column=2, padx=(6, 0), sticky=tk.EW)
+            elif action == "webhook":
+                ttk.Button(
+                    form, text="Test Alert", command=self.trigger_test_webhook
+                ).grid(row=idx, column=2, padx=(6, 0), sticky=tk.EW)
 
         opts = ttk.Frame(form)
         opts.grid(row=len(rows), column=0, columnspan=3, sticky=tk.W, pady=(6, 0))
@@ -266,6 +279,7 @@ class KKUAutoLoginApp:
         self.gateway_var.set(self.cfg.get("gateway_ip", "10.9.11.2"))
         self.portal_var.set(self.cfg.get("portal_host", "nac11.kku.ac.th"))
         self.central_var.set(self.cfg.get("central_url", "https://login.kku.ac.th"))
+        self.webhook_var.set(self.cfg.get("webhook_url", ""))
         self.auto_connect_var.set(bool(self.cfg.get("auto_connect", True)))
 
     def _toggle_pw(self) -> None:
@@ -285,8 +299,51 @@ class KKUAutoLoginApp:
             "gateway_ip": self.gateway_var.get().strip() or "10.9.11.2",
             "portal_host": self.portal_var.get().strip() or "nac11.kku.ac.th",
             "central_url": self.central_var.get().strip() or "https://login.kku.ac.th",
+            "webhook_url": self.webhook_var.get().strip(),
             "auto_connect": bool(self.auto_connect_var.get()),
         }
+
+    def _apply_window_icon(self) -> None:
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        ico_path = base / "assets" / "icon.ico"
+        png_path = base / "assets" / "icon.png"
+        try:
+            if sys.platform == "win32" and ico_path.is_file():
+                self.root.iconbitmap(default=str(ico_path))
+            elif png_path.is_file():
+                icon_img = tk.PhotoImage(file=str(png_path))
+                self.root.iconphoto(True, icon_img)
+                self._icon_ref = icon_img
+        except Exception:
+            pass
+
+    def trigger_autodetect(self) -> None:
+        self._append_log("🔍 Auto-detecting KKU dorm gateway & portal host...")
+
+        def _detect() -> None:
+            res = detect_dorm_gateway()
+            if res:
+                gw, host = res
+                self.events.put(("detected", f"{gw}|{host}"))
+                self.events.put(("log", f"✅ Detected Gateway={gw}, Portal Host={host}"))
+            else:
+                self.events.put(("log", "⚠️ Could not auto-detect KKU dorm portal. Check your dorm connection or keep defaults."))
+
+        threading.Thread(target=_detect, daemon=True).start()
+
+    def trigger_test_webhook(self) -> None:
+        url = self.webhook_var.get().strip()
+        if not url:
+            messagebox.showinfo("Webhook URL", "Please enter a Discord/Slack webhook URL first.")
+            return
+
+        def _send() -> None:
+            ok = send_webhook(url, "🔔 [KKU Auto-Login] Test notification successful!")
+            self.events.put(
+                ("log", "✅ Webhook test sent!" if ok else "❌ Webhook test failed. Check URL.")
+            )
+
+        threading.Thread(target=_send, daemon=True).start()
 
     def save_from_form(self, silent: bool = False) -> bool:
         cfg = self._read_form_config()
@@ -331,6 +388,10 @@ class KKUAutoLoginApp:
                 self._append_log(payload)
             elif kind == "status":
                 self._update_status_ui(payload)
+            elif kind == "detected":
+                gw, host = payload.split("|", 1)
+                self.gateway_var.set(gw)
+                self.portal_var.set(host)
         self.root.after(150, self._poll_events)
 
     def start_engine(self) -> None:
@@ -346,6 +407,7 @@ class KKUAutoLoginApp:
             gateway_ip=self.cfg["gateway_ip"],
             portal_host=self.cfg["portal_host"],
             central_url=self.cfg["central_url"],
+            webhook_url=self.cfg.get("webhook_url", ""),
             log_fn=lambda msg: self.events.put(("log", msg)),
             status_fn=lambda state: self.events.put(("status", state)),
             stop_event=self.stop_event,

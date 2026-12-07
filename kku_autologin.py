@@ -12,15 +12,19 @@ import http.cookiejar
 import json
 import os
 import re
+import socket
 import ssl
+import struct
+import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 
 CHECK_URLS = (
@@ -72,6 +76,122 @@ def _safe_print(msg: str) -> None:
         print(msg.encode(enc, errors="replace").decode(enc, errors="replace"), flush=True)
 
 
+def _get_default_gateway_ip() -> Optional[str]:
+    """Best-effort cross-platform default gateway lookup using stdlib."""
+    if sys.platform.startswith("linux"):
+        try:
+            for line in Path("/proc/net/route").read_text().splitlines()[1:]:
+                cols = line.strip().split()
+                if len(cols) >= 3 and cols[1] == "00000000":
+                    gw_int = int(cols[2], 16)
+                    return socket.inet_ntoa(struct.pack("<L", gw_int))
+        except Exception:
+            pass
+    elif sys.platform == "win32":
+        try:
+            out = subprocess.check_output(
+                ["route", "print", "0.0.0.0"], text=True, timeout=3, errors="ignore"
+            )
+            m = re.search(r"0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", out)
+            if m:
+                return m.group(1)
+        except Exception:
+            pass
+    else:
+        try:
+            out = subprocess.check_output(
+                ["route", "-n", "get", "default"], text=True, timeout=3, errors="ignore"
+            )
+            m = re.search(r"gateway:\s*(\d+\.\d+\.\d+\.\d+)", out)
+            if m:
+                return m.group(1)
+        except Exception:
+            pass
+    return None
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def detect_dorm_gateway() -> Optional[Tuple[str, str]]:
+    """
+    Auto-detect KKU dorm gateway IP and nacXX.kku.ac.th portal hostname.
+    Works both before login (via HTTP redirect) and after login (via /status).
+    Returns (gateway_ip, portal_host) or None if not detected.
+    """
+    ssl_ctx = _create_unverified_ssl_context()
+    detected_gw: Optional[str] = None
+    detected_host: Optional[str] = None
+
+    # 1. Check captive portal redirect if currently unauthenticated
+    try:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        opener.open(
+            urllib.request.Request("http://neverssl.com", headers={"User-Agent": "Mozilla/5.0"}),
+            timeout=3,
+        )
+    except urllib.error.HTTPError as err:
+        loc = err.headers.get("Location", "")
+        parsed = urllib.parse.urlparse(loc)
+        host = parsed.hostname or ""
+        if host.endswith(".kku.ac.th") and host != "login.kku.ac.th":
+            detected_host = host
+        elif re.match(r"^10\.\d+\.\d+\.\d+$", host):
+            detected_gw = host
+    except Exception:
+        pass
+
+    # 2. Probe /status on candidate KKU gateway IPs
+    candidates = []
+    for ip in (detected_gw, "10.9.11.2", _get_default_gateway_ip()):
+        if ip and ip not in candidates:
+            candidates.append(ip)
+
+    for ip in candidates:
+        try:
+            req = urllib.request.Request(
+                f"https://{ip}/status",
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=2) as resp:
+                html = resp.read().decode("utf-8", errors="ignore")
+            if "mikrotik hotspot" in html.lower() or "kku.ac.th" in html.lower():
+                detected_gw = detected_gw or ip
+                m = re.search(r"(nac\d+\.kku\.ac\.th)", html, re.IGNORECASE)
+                if m:
+                    detected_host = m.group(1).lower()
+                break
+        except Exception:
+            continue
+
+    if detected_gw or detected_host:
+        return (detected_gw or "10.9.11.2", detected_host or "nac11.kku.ac.th")
+    return None
+
+
+def send_webhook(webhook_url: str, message: str) -> bool:
+    """Send an alert to Discord/Slack/generic JSON webhook (best-effort)."""
+    url = webhook_url.strip()
+    if not url:
+        return False
+    try:
+        payload = json.dumps({"content": message, "text": message}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "KKU-Dorm-AutoLogin/1.2",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
 class AutologinEngine:
     """Reusable self-healing captive-portal login engine for CLI and GUI."""
 
@@ -82,6 +202,7 @@ class AutologinEngine:
         gateway_ip: str = "10.9.11.2",
         portal_host: str = "nac11.kku.ac.th",
         central_url: str = "https://login.kku.ac.th",
+        webhook_url: str = "",
         log_fn: Optional[Callable[[str], None]] = None,
         status_fn: Optional[Callable[[str], None]] = None,
         stop_event: Optional[threading.Event] = None,
@@ -91,6 +212,7 @@ class AutologinEngine:
         self.gateway_ip = gateway_ip.strip() or "10.9.11.2"
         self.portal_host = portal_host.strip() or "nac11.kku.ac.th"
         self.central_url = (central_url.strip() or "https://login.kku.ac.th").rstrip("/")
+        self.webhook_url = webhook_url.strip()
         self.log_fn = log_fn or _safe_print
         self.status_fn = status_fn or (lambda _state: None)
         self.stop_event = stop_event or threading.Event()
@@ -383,6 +505,11 @@ class AutologinEngine:
                     break
 
                 if self.attempt_recover_once():
+                    if fail_count > 0 and self.webhook_url:
+                        send_webhook(
+                            self.webhook_url,
+                            f"✅ [KKU Auto-Login] Recovered online after {fail_count} failed attempt(s)!",
+                        )
                     fail_count = 0
                     last_status_check = time.monotonic()
                     if self._sleep(3):
@@ -400,6 +527,11 @@ class AutologinEngine:
                 self._log(
                     f"-> ❌ Still blocked (attempt #{fail_count}). Applying {cooldown}s cooldown to avoid server rate limit..."
                 )
+                if fail_count == 1 and self.webhook_url:
+                    send_webhook(
+                        self.webhook_url,
+                        f"⚠️ [KKU Auto-Login] Connection blocked/outage detected (gateway={self.gateway_ip}). Entering progressive cooldown...",
+                    )
                 if self._sleep(cooldown):
                     break
             else:
@@ -438,6 +570,7 @@ def main() -> None:
     gateway_ip = os.environ.get("KKU_GATEWAY_IP", "10.9.11.2").strip()
     portal_host = os.environ.get("KKU_PORTAL_HOST", "nac11.kku.ac.th").strip()
     central_url = os.environ.get("KKU_CENTRAL_URL", "https://login.kku.ac.th").strip()
+    webhook_url = os.environ.get("KKU_WEBHOOK_URL", "").strip()
 
     if not username or not password:
         print(
@@ -455,6 +588,7 @@ def main() -> None:
         gateway_ip=gateway_ip,
         portal_host=portal_host,
         central_url=central_url,
+        webhook_url=webhook_url,
     )
     try:
         engine.run_forever()

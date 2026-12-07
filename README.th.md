@@ -70,14 +70,18 @@ flowchart TD
 
 ## เวอร์ชันแอป Desktop (GUI + System Tray)
 
-ถ้าไม่อยากแก้ไฟล์ `.env` หรือเปิด Terminal เอง สามารถใช้เวอร์ชันหน้าต่างโปรแกรม (`kku_autologin_gui.py` หรือไฟล์ `KKU-AutoLogin.exe` บน Windows) ได้เลย:
+ถ้าไม่อยากแก้ไฟล์ `.env` หรือเปิด Terminal เอง สามารถใช้ `kku_autologin_gui.py` หรือโหลดไฟล์โปรแกรมสำเร็จรูปจากหน้า **Releases** ได้เลย:
 
+- **ไฟล์สำเร็จรูปในหน้า Releases:**
+  - **Windows:** `KKU-AutoLogin.exe`
+  - **Linux:** `kku-autologin-linux`
+  - **macOS:** `KKU-AutoLogin-macOS.zip`
+- **ความสามารถในแอป:** มีปุ่ม **Auto-Detect** หา Gateway/`nacXX` อัตโนมัติ, แจ้งเตือนเข้า Discord/Slack **Webhook** (ทางเลือก), พับลง **System Tray**, และติ๊ก **Start with Windows** ได้ในตัว
 - **รันจากซอร์สโค้ด:**
   ```bash
   pip install -r requirements-gui.txt   # ทางเลือก: เพิ่มไอคอน System Tray มุมจอ
   python kku_autologin_gui.py
   ```
-- **ไฟล์ `.exe` สำหรับ Windows:** สร้างอัตโนมัติผ่าน GitHub Actions (`.github/workflows/build-release.yml`) — โหลด `KKU-AutoLogin.exe` จากแท็บ **Actions** / **Releases** แล้วดับเบิลคลิกกรอกรหัส พับลง System Tray หรือติ๊ก **Start with Windows** ได้เลยครับ
 
 ---
 
