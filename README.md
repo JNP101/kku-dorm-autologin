@@ -27,7 +27,7 @@ This script solves all three with a **Self-Healing** loop:
 
 ### 1. Recommended Dorm Network Setup
 
-Run this script on an always-on Linux machine connected to your dorm wall port (e.g., Raspberry Pi, Mini PC, old laptop, or Proxmox VM/LXC), then share the connection to your room's Wi-Fi router so all your devices stay online 24/7.
+Plug your Wi-Fi router (in normal Router/NAT mode) into the dorm wall port, then run this script on any always-on device connected to your router (e.g., Raspberry Pi, Mini PC, VM/LXC, or your PC). Because the dorm gateway sees your router as a single WAN IP, once that one device logs in, **every phone and laptop on your Wi-Fi stays online 24/7**.
 
 ![Network Setup](assets/network-setup.png)
 
