@@ -85,6 +85,20 @@ flowchart TD
 
 ---
 
+## ติดตั้งด่วนด้วยคำสั่งเดียว (Linux & macOS)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JNP101/kku-dorm-autologin/main/install.sh | bash
+```
+
+สคริปต์จะถามรหัสนักศึกษา/รหัสผ่าน (ซ่อนตอนพิมพ์), ตรวจหา Gateway/`nacXX` ให้อัตโนมัติ, และติดตั้งเป็น service เบื้องหลังให้เอง (`systemd` บน Linux, `launchd` บน macOS)
+
+- **ถอนการติดตั้ง:** `curl -fsSL https://raw.githubusercontent.com/JNP101/kku-dorm-autologin/main/install.sh | bash -s -- --uninstall`
+- **Windows:** โหลด `KKU-AutoLogin.exe` จาก [Releases ล่าสุด](https://github.com/JNP101/kku-dorm-autologin/releases/latest)
+- ถ้าอยากติดตั้งเองทีละขั้นหรือ build จากซอร์สโค้ด ดูคู่มือด้านล่างได้เลยครับ
+
+---
+
 ## คู่มือติดตั้งทีละขั้น (สำหรับมือใหม่)
 
 ### ขั้นที่ 1: ดาวน์โหลดโปรเจกต์ลงเครื่อง

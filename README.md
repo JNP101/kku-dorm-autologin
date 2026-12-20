@@ -123,60 +123,101 @@ flowchart TD
 
 ## Quick Start
 
-### Option 1: Desktop App (Recommended for Most Users)
+### Linux & macOS: One-Line Install
 
-Download the latest prebuilt binary from **[GitHub Releases](https://github.com/JNP101/kku-dorm-autologin/releases/latest)**:
+```bash
+curl -fsSL https://raw.githubusercontent.com/JNP101/kku-dorm-autologin/main/install.sh | bash
+```
 
-- **Windows:** `KKU-AutoLogin.exe` — double-click, enter your credentials, click **Auto-Detect** if needed, then enable **Start with Windows** and minimize to the tray.
-- **Linux:** `kku-autologin-linux` — run `chmod +x kku-autologin-linux && ./kku-autologin-linux`.
-- **macOS (or run from source):**
-  ```bash
-  git clone https://github.com/JNP101/kku-dorm-autologin.git
-  cd kku-dorm-autologin
-  pip install -r requirements-gui.txt   # optional: adds System Tray icon
-  python3 kku_autologin_gui.py
-  ```
+The installer will:
+1. Check for `python3` (3.8+) and `systemd` (Linux) or `launchd` (macOS)
+2. Download the engine to `/opt/kku-dorm-autologin` (Linux) or `~/.kku-dorm-autologin` (macOS)
+3. Prompt for your KKU username and password (hidden input) and **auto-detect** your dorm gateway and `nacXX` host
+4. Save credentials to `.env` with owner-only permissions (`chmod 600`)
+5. Register a background service that starts on boot: `systemd` on Linux, a `launchd` agent on macOS
+6. Optionally install the 15-minute cron watchdog (Linux)
 
-### Option 2: Headless 24/7 Linux Server (`systemd`)
+| Task | Linux | macOS |
+| :--- | :--- | :--- |
+| **View live logs** | `sudo journalctl -u kku-autologin -f` | `tail -f ~/.kku-dorm-autologin/kku-autologin.log` |
+| **Edit config** | `sudo nano /opt/kku-dorm-autologin/.env` then `sudo systemctl restart kku-autologin` | `nano ~/.kku-dorm-autologin/.env` then `launchctl kickstart -k gui/$(id -u)/com.kku.autologin` |
+| **Uninstall** | `curl -fsSL https://raw.githubusercontent.com/JNP101/kku-dorm-autologin/main/install.sh \| bash -s -- --uninstall` | Same command |
 
-1. **Clone and configure:**
-   ```bash
-   git clone https://github.com/JNP101/kku-dorm-autologin.git
-   cd kku-dorm-autologin
-   cp .env.example .env
-   nano .env
-   ```
+> [!TIP]
+> If you would rather read the script before running it:
+> ```bash
+> curl -fsSL https://raw.githubusercontent.com/JNP101/kku-dorm-autologin/main/install.sh -o install.sh
+> less install.sh
+> bash install.sh
+> ```
 
-2. **Install as a `systemd` service:**
-   ```bash
-   sudo mkdir -p /opt/kku-dorm-autologin
-   sudo cp kku_autologin.py .env /opt/kku-dorm-autologin/
-   sudo chmod 600 /opt/kku-dorm-autologin/.env
-   sudo cp systemd/kku-autologin.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now kku-autologin
-   ```
+### Windows: Desktop App
 
-3. **Verify and monitor logs:**
-   ```bash
-   sudo systemctl status kku-autologin
-   sudo journalctl -u kku-autologin -f
-   ```
+Download **`KKU-AutoLogin.exe`** from the **[latest release](https://github.com/JNP101/kku-dorm-autologin/releases/latest)**, then:
 
-4. **(Optional) Install the 15-minute cron watchdog:**
-   ```bash
-   sudo cp scripts/kku-watchdog.sh /usr/local/bin/kku-watchdog.sh
-   sudo chmod +x /usr/local/bin/kku-watchdog.sh
-   ```
-   Add to `sudo crontab -e`:
-   ```cron
-   */15 * * * * /usr/local/bin/kku-watchdog.sh
-   ```
+1. Double-click `KKU-AutoLogin.exe` and enter your KKU username and password.
+2. Click **Auto-Detect** to fill in your gateway and portal host.
+3. Tick **Start with Windows**, click **Start Monitoring**, and minimize to the system tray.
+
+> [!NOTE]
+> Windows SmartScreen may warn you because the executable is not code-signed. Click **More info** -> **Run anyway**, or build it yourself from source (below).
+
+### Build from Source (All Platforms)
 
 <details>
-<summary><b>Windows Task Scheduler &amp; macOS <code>launchd</code> (CLI background mode)</b></summary>
+<summary><b>Run the Desktop GUI from source</b></summary>
 
-#### Windows (Task Scheduler)
+```bash
+git clone https://github.com/JNP101/kku-dorm-autologin.git
+cd kku-dorm-autologin
+pip install -r requirements-gui.txt   # optional: system tray icon + PyInstaller
+python3 kku_autologin_gui.py          # use "python" on Windows
+```
+
+</details>
+
+<details>
+<summary><b>Build your own executable with PyInstaller</b></summary>
+
+```bash
+pip install -r requirements-gui.txt
+
+# Windows
+pyinstaller --noconfirm --onefile --windowed --name KKU-AutoLogin --icon assets/icon.ico --add-data "assets;assets" kku_autologin_gui.py
+
+# Linux / macOS
+pyinstaller --noconfirm --onefile --windowed --name kku-autologin --add-data "assets:assets" kku_autologin_gui.py
+```
+
+The binary is written to `dist/`.
+
+</details>
+
+<details>
+<summary><b>Manual headless install (<code>systemd</code>)</b></summary>
+
+```bash
+git clone https://github.com/JNP101/kku-dorm-autologin.git
+cd kku-dorm-autologin
+cp .env.example .env && nano .env
+
+sudo mkdir -p /opt/kku-dorm-autologin
+sudo cp kku_autologin.py .env /opt/kku-dorm-autologin/
+sudo chmod 600 /opt/kku-dorm-autologin/.env
+sudo cp systemd/kku-autologin.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kku-autologin
+
+# Optional watchdog
+sudo install -m 755 scripts/kku-watchdog.sh /usr/local/bin/kku-watchdog.sh
+(sudo crontab -l 2>/dev/null; echo "*/15 * * * * /usr/local/bin/kku-watchdog.sh") | sudo crontab -
+```
+
+</details>
+
+<details>
+<summary><b>Windows CLI background mode (Task Scheduler)</b></summary>
+
 1. Open **Task Scheduler** -> **Create Task...**
 2. **Triggers:** **At startup** (or **At log on**).
 3. **Actions:** Start a program:
@@ -184,12 +225,6 @@ Download the latest prebuilt binary from **[GitHub Releases](https://github.com/
    - **Add arguments:** `kku_autologin.py`
    - **Start in:** `C:\path\to\kku-dorm-autologin`
 4. **Settings:** Uncheck *Stop the task if it runs longer than 3 days*.
-
-#### macOS (`launchd`)
-Create `~/Library/LaunchAgents/com.kku.autologin.plist` running `/usr/bin/python3` with `/path/to/kku-dorm-autologin/kku_autologin.py` and `KeepAlive` set to `true`, then run:
-```bash
-launchctl load ~/Library/LaunchAgents/com.kku.autologin.plist
-```
 
 </details>
 
