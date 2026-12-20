@@ -1,6 +1,6 @@
 #!/bin/bash
-# Emergency Watchdog: ตรวจสอบเน็ตสำรองทุก 15 นาทีผ่าน cron
-# ถ้ายิงออกเน็ตไม่ได้ และ service kku-autologin หยุดทำงาน จะสั่ง restart ให้อัตโนมัติ
+# Emergency Watchdog: Fallback connectivity check scheduled every 15 minutes via cron.
+# If the internet is unreachable and kku-autologin is not running, restart it automatically.
 
 if ! ping -c 1 -W 5 1.1.1.1 > /dev/null 2>&1 && ! ping -c 1 -W 5 8.8.8.8 > /dev/null 2>&1; then
     if ! systemctl is-active --quiet kku-autologin; then
