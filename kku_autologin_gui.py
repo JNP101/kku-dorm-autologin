@@ -59,7 +59,7 @@ except ImportError:
 
 APP_NAME = "KKU Dorm Auto-Login"
 BRAND_NAME = "KKU Net"
-APP_VERSION = "V1.3.0"
+APP_VERSION = "V1.3.1"
 REG_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 REG_VALUE_NAME = "KKUDormAutoLogin"
 SESSION_MAX_SEC = 86400
@@ -259,7 +259,7 @@ def format_headline(state: str) -> str:
 
 
 def format_version_tag(state: str) -> str:
-    """Return sidebar mono status badge like 'V1.3.0 // ACTIVE'."""
+    """Return sidebar mono status badge like 'V1.3.1 // ACTIVE'."""
     if state == "Online":
         label = "ACTIVE"
     elif state == "Stopped" or not state:
@@ -697,10 +697,12 @@ if HAS_TK:
             font_num: Tuple[Any, ...],
             font_label: Tuple[Any, ...],
             *,
+            width: int = 186,
             height: int = 34,
         ) -> None:
             super().__init__(
                 master,
+                width=width,
                 height=height,
                 bg=TOKENS["bg"],
                 bd=0,
@@ -974,7 +976,7 @@ if HAS_TK:
                 return
 
             pad_l = 42
-            pad_r = 16
+            pad_r = 28
             pad_t = 14
             pad_b = 26
             plot_w = max(10, w - pad_l - pad_r)
@@ -1055,21 +1057,36 @@ if HAS_TK:
                 if n == 1
                 else sorted(set(round(i * (n - 1) / min(5, n - 1)) for i in range(min(6, n))))
             )
-            for idx in v_indices:
+            for pos, idx in enumerate(v_indices):
                 x = pts[idx][0]
                 self.create_line(
                     x, pad_t, x, pad_t + plot_h, fill=TOKENS["grid"], width=1
                 )
+                if len(v_indices) > 1 and pos == 0:
+                    x_anchor = "w"
+                elif len(v_indices) > 1 and pos == len(v_indices) - 1:
+                    x_anchor = "e"
+                else:
+                    x_anchor = "center"
                 self.create_text(
                     x,
                     pad_t + plot_h + 13,
                     text=self._series[idx][0],
-                    anchor="center",
+                    anchor=x_anchor,
                     fill=TOKENS["muted"],
                     font=self._font_axis,
                 )
 
-            # Optional dashed reference baseline
+            # Smooth clamped curve + optional light gray area under curve
+            smooth = compute_smooth_curve(pts, pad_t, pad_t + plot_h, steps=8)
+            if self._show_area and len(smooth) >= 2:
+                area_pts: List[float] = [smooth[0][0], pad_t + plot_h]
+                for sx, sy in smooth:
+                    area_pts.extend([sx, sy])
+                area_pts.extend([smooth[-1][0], pad_t + plot_h])
+                self.create_polygon(area_pts, fill=TOKENS["area_fill"], outline="")
+
+            # Optional dashed reference baseline (drawn ABOVE area fill, BELOW curve)
             if self._show_baseline and self._baseline_val is not None:
                 bval = max(0.0, min(y_max, self._baseline_val))
                 by = pad_t + plot_h * (1.0 - bval / y_max)
@@ -1082,15 +1099,6 @@ if HAS_TK:
                     width=1,
                     dash=(4, 3),
                 )
-
-            # Smooth clamped curve + optional light gray area under curve
-            smooth = compute_smooth_curve(pts, pad_t, pad_t + plot_h, steps=8)
-            if self._show_area and len(smooth) >= 2:
-                area_pts: List[float] = [smooth[0][0], pad_t + plot_h]
-                for sx, sy in smooth:
-                    area_pts.extend([sx, sy])
-                area_pts.extend([smooth[-1][0], pad_t + plot_h])
-                self.create_polygon(area_pts, fill=TOKENS["area_fill"], outline="")
 
             if len(smooth) >= 2:
                 flat: List[float] = []
@@ -1283,6 +1291,7 @@ class KKUAutoLoginApp:
             width=TOKENS["sidebar_w"],
         )
         sidebar.grid(row=0, column=0, sticky="ns")
+        sidebar.pack_propagate(False)
         sidebar.grid_propagate(False)
 
         # 1px vertical divider
@@ -1374,6 +1383,7 @@ class KKUAutoLoginApp:
             lambda k=key: self._show_page(k),
             self.f_nav_num,
             self.f_nav_lbl,
+            width=TOKENS["sidebar_w"] - 24,
         )
         pill.pack(fill=tk.X, pady=2)
         self.nav_pills[key] = pill
@@ -1470,7 +1480,7 @@ class KKUAutoLoginApp:
             ("recoveries", "RECOVERIES", "ERRORS"),
         ]
         for col, (k, title, unit) in enumerate(specs):
-            card = RoundedCard(kpi_grid, pad_x=14, pad_y=10, height=130)
+            card = RoundedCard(kpi_grid, pad_x=14, pad_y=10, height=144)
             card.grid(
                 row=0,
                 column=col,
@@ -1502,9 +1512,9 @@ class KKUAutoLoginApp:
                 font=self.f_kpi_unit,
                 anchor="w",
             )
-            unit_lbl.pack(fill=tk.X, pady=(1, 8))
+            unit_lbl.pack(fill=tk.X, pady=(1, 6))
             bar = ProgressBar(card.body, height=5, bg="#FFFFFF")
-            bar.pack(fill=tk.X, pady=(0, 8))
+            bar.pack(fill=tk.X, pady=(0, 6))
             foot_lbl = tk.Label(
                 card.body,
                 text="—",
