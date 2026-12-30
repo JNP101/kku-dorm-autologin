@@ -8,6 +8,7 @@ KKU Dormitory Captive Portal Auto-Relogin (Self-Healing Edition)
 """
 
 import base64
+from collections import deque
 import http.cookiejar
 import json
 import os
@@ -24,7 +25,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, Optional, Tuple
 
 
 CHECK_URLS = (
@@ -35,6 +36,8 @@ CHECK_URLS = (
 COOLDOWN_SCHEDULE = (5, 15, 30, 60, 120, 300)
 PROACTIVE_REFRESH_MARGIN_SEC = 300
 STATUS_CHECK_INTERVAL_SEC = 60
+PROBE_HISTORY_MAXLEN = 48
+SESSION_HISTORY_MAXLEN = 48
 
 
 def _parse_mikrotik_duration(text: str) -> Optional[int]:
@@ -206,6 +209,7 @@ class AutologinEngine:
         log_fn: Optional[Callable[[str], None]] = None,
         status_fn: Optional[Callable[[str], None]] = None,
         stop_event: Optional[threading.Event] = None,
+        telemetry_fn: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self.username = username.strip()
         self.password = password.strip()
@@ -216,33 +220,130 @@ class AutologinEngine:
         self.log_fn = log_fn or _safe_print
         self.status_fn = status_fn or (lambda _state: None)
         self.stop_event = stop_event or threading.Event()
+        self.telemetry_fn = telemetry_fn
         self.ssl_ctx = _create_unverified_ssl_context()
         self.gateway_headers = {
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
             "Host": self.portal_host,
         }
+        self._telemetry_lock = threading.Lock()
+        self.state: str = "Stopped"
+        self.session_left_sec: Optional[int] = None
+        self.last_probe_ms: Optional[float] = None
+        self.probe_history: Deque[Tuple[float, float, bool]] = deque(
+            maxlen=PROBE_HISTORY_MAXLEN
+        )
+        self.session_history: Deque[Tuple[float, int]] = deque(
+            maxlen=SESSION_HISTORY_MAXLEN
+        )
+        self.refresh_count: int = 0
+        self.last_refresh_dt: Optional[float] = None
+        self.fail_count: int = 0
+        self.total_fail_count: int = 0
+        self.purge_count: int = 0
+        self.uptime_start: Optional[float] = None
+        self.last_event_msg: str = ""
+        self.last_event_ts: Optional[float] = None
+        self.last_endpoint: Optional[str] = None
+        self.gateway_ok: Optional[bool] = None
+        self.purge_ok: Optional[bool] = None
+        self.next_status_check_ts: Optional[float] = None
+        self.cooldown_until_ts: Optional[float] = None
+
+    def get_telemetry_snapshot(self) -> Dict[str, Any]:
+        """Return a thread-safe copy of current live engine telemetry."""
+        with self._telemetry_lock:
+            return {
+                "state": self.state,
+                "session_left_sec": self.session_left_sec,
+                "last_probe_ms": self.last_probe_ms,
+                "probe_history": list(self.probe_history),
+                "session_history": list(self.session_history),
+                "refresh_count": self.refresh_count,
+                "last_refresh_dt": self.last_refresh_dt,
+                "fail_count": self.fail_count,
+                "total_fail_count": self.total_fail_count,
+                "purge_count": self.purge_count,
+                "uptime_start": self.uptime_start,
+                "last_event_msg": self.last_event_msg,
+                "last_event_ts": self.last_event_ts,
+                "last_endpoint": self.last_endpoint,
+                "gateway_ok": self.gateway_ok,
+                "purge_ok": self.purge_ok,
+                "next_status_check_ts": self.next_status_check_ts,
+                "cooldown_until_ts": self.cooldown_until_ts,
+            }
+
+    def _emit_telemetry(self) -> None:
+        if self.telemetry_fn is None:
+            return
+        try:
+            self.telemetry_fn(self.get_telemetry_snapshot())
+        except Exception:
+            pass
+
+    def _record_probe(
+        self, elapsed_ms: float, ok: bool, endpoint: Optional[str]
+    ) -> None:
+        with self._telemetry_lock:
+            self.last_probe_ms = elapsed_ms
+            if endpoint is not None:
+                self.last_endpoint = endpoint
+            self.probe_history.append((time.time(), elapsed_ms, ok))
+        self._emit_telemetry()
+
+    def _record_session(self, left_sec: Optional[int], ok: bool) -> None:
+        with self._telemetry_lock:
+            self.gateway_ok = ok
+            self.session_left_sec = left_sec
+            if left_sec is not None:
+                self.session_history.append((time.time(), left_sec))
+        self._emit_telemetry()
 
     def _log(self, msg: str) -> None:
+        with self._telemetry_lock:
+            self.last_event_msg = msg
+            self.last_event_ts = time.time()
         self.log_fn(msg)
+        self._emit_telemetry()
 
     def _set_status(self, state: str) -> None:
+        with self._telemetry_lock:
+            self.state = state
         self.status_fn(state)
+        self._emit_telemetry()
 
     def _sleep(self, seconds: float) -> bool:
         """Sleep interruptibly; returns True if stop was requested."""
         return self.stop_event.wait(seconds)
 
     def _probe_online(self) -> bool:
+        last_ms: Optional[float] = None
+        last_ep: Optional[str] = None
         for url in CHECK_URLS:
             if self.stop_event.is_set():
                 return False
+            if "gstatic" in url:
+                ep = "gstatic"
+            elif "cloudflare" in url:
+                ep = "cloudflare"
+            else:
+                ep = url
+            t0 = time.monotonic()
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(req, timeout=2) as resp:
+                    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                    last_ms = elapsed_ms
+                    last_ep = ep
                     if resp.status == 204:
+                        self._record_probe(elapsed_ms, True, ep)
                         return True
             except Exception:
-                pass
+                last_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                last_ep = ep
+        if last_ms is not None:
+            self._record_probe(last_ms, False, last_ep)
         return False
 
     def is_online(self, retries: int = 1, delay: int = 2) -> bool:
@@ -282,6 +383,8 @@ class AutologinEngine:
             with opener.open(auth_req, timeout=6) as resp:
                 auth_res = json.loads(resp.read().decode())
                 if auth_res.get("type") != "success":
+                    with self._telemetry_lock:
+                        self.purge_ok = False
                     self._log(
                         f"-> [Session Purge]: Authorize failed: {auth_res.get('msg')}"
                     )
@@ -299,6 +402,8 @@ class AutologinEngine:
                 )
 
             if not session_values:
+                with self._telemetry_lock:
+                    self.purge_ok = True
                 self._log(
                     "-> [Session Purge]: No active ghost sessions found on central."
                 )
@@ -329,12 +434,17 @@ class AutologinEngine:
 
             with opener.open(purge_req, timeout=6) as resp3:
                 purge_res = json.loads(resp3.read().decode())
+                with self._telemetry_lock:
+                    self.purge_ok = True
+                    self.purge_count += 1
                 self._log(
                     f"-> [Session Purge]: Central response -> {purge_res.get('msg', 'Done')}"
                 )
                 return True
 
         except Exception as exc:
+            with self._telemetry_lock:
+                self.purge_ok = False
             self._log(f"-> [Session Purge Error]: {exc}")
             return False
 
@@ -449,16 +559,25 @@ class AutologinEngine:
                 re.IGNORECASE | re.DOTALL,
             )
             if not m:
+                self._record_session(None, False)
                 return None
-            return _parse_mikrotik_duration(m.group(1).strip())
+            left_sec = _parse_mikrotik_duration(m.group(1).strip())
+            self._record_session(left_sec, left_sec is not None)
+            return left_sec
         except Exception:
+            self._record_session(None, False)
             return None
 
     def attempt_recover_once(self) -> bool:
         """Run one login + optional central purge cycle. Returns True if online."""
+        t0 = time.monotonic()
         self._set_status("Reconnecting...")
         err = self.do_login()
         if not err and self.is_online(retries=2, delay=1):
+            dt = round(time.monotonic() - t0, 2)
+            with self._telemetry_lock:
+                self.refresh_count += 1
+                self.last_refresh_dt = dt
             self._log("-> ✅ Success! Internet is reachable.")
             self._set_status("Online")
             return True
@@ -474,6 +593,10 @@ class AutologinEngine:
                 return False
             retry_err = self.do_login()
             if not retry_err and self.is_online(retries=2, delay=1):
+                dt = round(time.monotonic() - t0, 2)
+                with self._telemetry_lock:
+                    self.refresh_count += 1
+                    self.last_refresh_dt = dt
                 self._log(
                     "-> ✅ Success! Recovered automatically after central purge."
                 )
@@ -483,6 +606,11 @@ class AutologinEngine:
         return False
 
     def run_forever(self) -> None:
+        with self._telemetry_lock:
+            self.uptime_start = time.time()
+            self.fail_count = 0
+            self.cooldown_until_ts = None
+            self.next_status_check_ts = None
         self._log(
             f"🚀 KKU Autonomous Auto-Relogin (Self-Healing Edition) "
             f"[gateway={self.gateway_ip}, host={self.portal_host}]"
@@ -512,6 +640,10 @@ class AutologinEngine:
                         )
                     fail_count = 0
                     last_status_check = time.monotonic()
+                    with self._telemetry_lock:
+                        self.fail_count = 0
+                        self.cooldown_until_ts = None
+                        self.next_status_check_ts = time.time() + STATUS_CHECK_INTERVAL_SEC
                     if self._sleep(3):
                         break
                     continue
@@ -523,6 +655,10 @@ class AutologinEngine:
                     min(fail_count, len(COOLDOWN_SCHEDULE) - 1)
                 ]
                 fail_count += 1
+                with self._telemetry_lock:
+                    self.fail_count = fail_count
+                    self.total_fail_count += 1
+                    self.cooldown_until_ts = time.time() + cooldown
                 self._set_status(f"Cooldown ({cooldown}s)")
                 self._log(
                     f"-> ❌ Still blocked (attempt #{fail_count}). Applying {cooldown}s cooldown to avoid server rate limit..."
@@ -536,11 +672,16 @@ class AutologinEngine:
                     break
             else:
                 fail_count = 0
+                with self._telemetry_lock:
+                    self.fail_count = 0
+                    self.cooldown_until_ts = None
                 self._set_status("Online")
 
                 now_mono = time.monotonic()
                 if now_mono - last_status_check >= STATUS_CHECK_INTERVAL_SEC:
                     last_status_check = now_mono
+                    with self._telemetry_lock:
+                        self.next_status_check_ts = time.time() + STATUS_CHECK_INTERVAL_SEC
                     left_sec = self.get_session_left_seconds()
                     if (
                         left_sec is not None
@@ -552,6 +693,8 @@ class AutologinEngine:
                         )
                         if self.attempt_recover_once():
                             last_status_check = time.monotonic()
+                            with self._telemetry_lock:
+                                self.next_status_check_ts = time.time() + STATUS_CHECK_INTERVAL_SEC
                             if self._sleep(3):
                                 break
                             continue
@@ -559,6 +702,9 @@ class AutologinEngine:
                 if self._sleep(3):
                     break
 
+        with self._telemetry_lock:
+            self.next_status_check_ts = None
+            self.cooldown_until_ts = None
         self._set_status("Stopped")
 
 

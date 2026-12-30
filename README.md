@@ -42,7 +42,7 @@ Sub-second proactive refresh · Zero dependencies · Desktop GUI &amp; Headless 
 
 KKU dormitory internet (MikroTik Hotspot + Central RADIUS at `login.kku.ac.th`) automatically terminates sessions every 24 hours. **KKU Dorm Auto-Login** eliminates daily disconnects and ghost-session lockouts without needing a browser or third-party packages.
 
-| | Manual Login | KKU Dorm Auto-Login (`v1.2`) |
+| | Manual Login | KKU Dorm Auto-Login (`v1.3`) |
 | :--- | :---: | :---: |
 | **Daily 24h session cutoff** | Disconnects until you open a browser | **Proactively refreshed** (`<=300s` left, `~0.16s` downtime) |
 | **Stuck Ghost Session** | Manually clear at `login.kku.ac.th/session` | **Auto-purged** and re-authenticated immediately |
